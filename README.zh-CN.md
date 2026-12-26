@@ -4,6 +4,12 @@
 
 > 解压之前，先给压缩包做一次体检。
 
+[![CI](https://img.shields.io/github/actions/workflow/status/xiaoyuzhou21/unpackvet/ci.yml?branch=main&label=CI)](https://github.com/xiaoyuzhou21/unpackvet/actions)
+[![Release](https://img.shields.io/github/v/release/xiaoyuzhou21/unpackvet)](https://github.com/xiaoyuzhou21/unpackvet/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**约 549 KiB · 只读 · ZIP + 未压缩 TAR · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+
 `unpackvet` 是一个小巧、只读的解压前检查工具，面向 ZIP 和**未压缩的**
 TAR 压缩包。它只检查压缩包的元数据——条目名、链接、声明的大小与
 结构——提前报出那些通常在解压之后才爆雷的问题：路径穿越（Zip-Slip）、

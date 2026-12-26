@@ -4,6 +4,12 @@
 
 > Vet an archive **before** you extract it.
 
+[![CI](https://img.shields.io/github/actions/workflow/status/xiaoyuzhou21/unpackvet/ci.yml?branch=main&label=CI)](https://github.com/xiaoyuzhou21/unpackvet/actions)
+[![Release](https://img.shields.io/github/v/release/xiaoyuzhou21/unpackvet)](https://github.com/xiaoyuzhou21/unpackvet/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**~549 KiB · read-only · ZIP + uncompressed TAR · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+
 `unpackvet` is a small, read-only pre-extraction checker for ZIP and
 uncompressed TAR archives. It inspects archive metadata — entry names,
 links, declared sizes and structure — and reports the things that tend
