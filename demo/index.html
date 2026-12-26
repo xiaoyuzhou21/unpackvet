@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>unpackvet · 解压前先体检</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --card:#ffffff; --text:#17202b; --muted:#5b6b7c;
+    --border:#dde3ea; --accent:#0b6e4f; --accent-text:#ffffff;
+    --ok:#0b6e4f; --ok-bg:#e2f2ea;
+    --warn:#9a6200; --warn-bg:#fdf0d5;
+    --bad:#b3261e; --bad-bg:#fbe7e5;
+    --info:#35506b; --info-bg:#e7eef5;
+    --code-bg:#eef1f5;
+    --shadow:0 1px 3px rgba(16,24,40,.08);
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#10151c; --card:#1a222d; --text:#e8eef5; --muted:#9fb0c1;
+      --border:#2c3947; --accent:#2ea97c; --accent-text:#08130d;
+      --ok:#4cc38a; --ok-bg:#14301f;
+      --warn:#f0b84b; --warn-bg:#3a2c10;
+      --bad:#ff8a80; --bad-bg:#3d1a17;
+      --info:#9fc3e5; --info-bg:#1d2f42;
+      --code-bg:#232f3d;
+      --shadow:none;
+    }
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    line-height:1.55; font-size:16px;
+  }
+  main{max-width:760px;margin:0 auto;padding:20px 16px calc(28px + env(safe-area-inset-bottom))}
+  header{padding:10px 2px 4px}
+  .brand{font-size:14px;font-weight:700;letter-spacing:.12em;color:var(--accent);text-transform:uppercase}
+  h1{font-size:30px;line-height:1.25;margin:6px 0 8px}
+  .lede{color:var(--muted);margin:0 0 4px;font-size:16px}
+  .card{
+    background:var(--card);border:1px solid var(--border);border-radius:16px;
+    padding:16px;margin-top:16px;box-shadow:var(--shadow);
+  }
+  .card h2{font-size:17px;margin:0 0 6px}
+  .card p.hint{color:var(--muted);font-size:14px;margin:0 0 12px}
+  .btns{display:grid;gap:10px}
+  @media (min-width:560px){.btns{grid-template-columns:1fr 1fr 1fr}}
+  button,.file-label{
+    appearance:none;border:1px solid var(--border);background:var(--card);color:var(--text);
+    border-radius:12px;min-height:56px;padding:12px 14px;font-size:16px;font-weight:600;
+    cursor:pointer;text-align:left;width:100%;display:block;
+    -webkit-tap-highlight-color:transparent;touch-action:manipulation;
+  }
+  button:active,.file-label:active{transform:scale(.99)}
+  button:focus-visible,.file-label:focus-within{outline:3px solid var(--accent);outline-offset:2px}
+  button .sub,.file-label .sub{display:block;font-weight:400;font-size:13px;color:var(--muted);margin-top:2px}
+  button.primary{background:var(--accent);color:var(--accent-text);border-color:transparent}
+  button.primary .sub{color:inherit;opacity:.85}
+  .file-label{text-align:center;border-style:dashed}
+  input[type=file]{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}
+  .privacy{
+    display:flex;gap:8px;align-items:flex-start;background:var(--ok-bg);color:var(--text);
+    border-radius:12px;padding:10px 12px;font-size:14px;margin-top:12px;
+  }
+  .privacy b{color:var(--ok)}
+  #report{display:none}
+  #report.show{display:block}
+  .verdict{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .badge{
+    font-size:20px;font-weight:800;border-radius:999px;padding:6px 18px;white-space:nowrap;
+  }
+  .badge.ok{background:var(--ok-bg);color:var(--ok)}
+  .badge.warn{background:var(--warn-bg);color:var(--warn)}
+  .badge.bad{background:var(--bad-bg);color:var(--bad)}
+  .verdict .src{color:var(--muted);font-size:14px;word-break:break-all;min-width:0}
+  .stats{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:14px}
+  @media (min-width:560px){.stats{grid-template-columns:repeat(4,1fr)}}
+  .stat{background:var(--code-bg);border-radius:12px;padding:10px 12px;min-width:0}
+  .stat .k{font-size:12px;color:var(--muted)}
+  .stat .v{font-size:18px;font-weight:700;word-break:break-all}
+  h3{font-size:16px;margin:20px 0 8px}
+  .finding{
+    border:1px solid var(--border);border-left-width:6px;border-radius:12px;
+    padding:12px 14px;margin-top:10px;overflow-wrap:anywhere;
+  }
+  .finding.high{border-left-color:var(--bad)}
+  .finding.warn{border-left-color:var(--warn)}
+  .finding.info{border-left-color:var(--info)}
+  .finding.info{border-left-color:var(--border)}
+  .sev{font-size:12px;font-weight:800;border-radius:999px;padding:2px 10px;vertical-align:2px;margin-right:8px;white-space:nowrap}
+  .sev.high{background:var(--bad-bg);color:var(--bad)}
+  .sev.warn{background:var(--warn-bg);color:var(--warn)}
+  .sev.info{background:var(--info-bg);color:var(--info)}
+  .sev.info{background:var(--code-bg);color:var(--muted)}
+  .finding .title{font-weight:700}
+  .finding p{margin:6px 0 0;font-size:14px}
+  .finding .advice{color:var(--muted)}
+  code{
+    background:var(--code-bg);border-radius:6px;padding:1px 6px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    font-size:.92em;overflow-wrap:anywhere;word-break:break-all;
+  }
+  .clean{background:var(--ok-bg);border-radius:12px;padding:12px 14px;font-size:15px}
+  ul.entries{list-style:none;margin:0;padding:0}
+  ul.entries li{
+    border-top:1px solid var(--border);padding:10px 2px;overflow-wrap:anywhere;
+  }
+  ul.entries li:first-child{border-top:none}
+  .ename{font-weight:600;word-break:break-all}
+  .emeta{color:var(--muted);font-size:13px;margin-top:2px}
+  .tag{
+    display:inline-block;font-size:12px;border-radius:999px;padding:1px 8px;margin-left:6px;
+    background:var(--code-bg);color:var(--muted);vertical-align:1px;white-space:nowrap;
+  }
+  .tag.bad{background:var(--bad-bg);color:var(--bad);font-weight:700}
+  .tag.warn{background:var(--warn-bg);color:var(--warn);font-weight:700}
+  .fix{font-size:14px;margin-top:4px}
+  .fix .from{color:var(--muted);text-decoration:line-through;word-break:break-all}
+  .fix .to{color:var(--ok);font-weight:700;word-break:break-all}
+  footer{color:var(--muted);font-size:13px;margin-top:22px;padding:0 2px}
+  footer p{margin:6px 0}
+  .err{background:var(--bad-bg);color:var(--bad);border-radius:12px;padding:12px 14px;font-weight:600}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">unpackvet</div>
+    <h1>解压前，先体检。</h1>
+    <p class="lede">压缩包先别急着解。unpackvet 只读检查包里的目录清单，提前揪出路径穿越、双扩展名伪装、中文乱码、解压炸弹比例、链接与大小写冲突等问题——不解压、不运行里面的任何文件。</p>
+  </header>
+
+  <section class="card" aria-label="内置样例">
+    <h2>一键试三个样例包</h2>
+    <p class="hint">样例 ZIP 由本页 JS 在你的浏览器里现场构造（stored 方法 + 真实 CRC32），点一下就生成并检查。</p>
+    <div class="btns">
+      <button type="button" id="btn-normal" class="primary">① 正常包<span class="sub">普通文档与照片，应判「可解压」</span></button>
+      <button type="button" id="btn-evil">② 恶意包<span class="sub">../../ 穿越 + 发票.pdf.exe + 嵌套 zip</span></button>
+      <button type="button" id="btn-garbled">③ 中文乱码包<span class="sub">GBK 文件名、无 UTF-8 标记，看修复预览</span></button>
+    </div>
+  </section>
+
+  <section class="card" aria-label="检查本地文件">
+    <h2>检查你自己的 .zip</h2>
+    <p class="hint">选择本地 ZIP 文件，浏览器只解析中央目录（条目清单），不解压内容。</p>
+    <label class="file-label" for="file-input">选择本地 .zip 文件<span class="sub">点这里从「文件」App 里选一个压缩包</span></label>
+    <input type="file" id="file-input" accept=".zip,application/zip">
+    <div class="privacy"><span aria-hidden="true">🔒</span><span><b>文件不上传。</b>解析全程在你这台设备的浏览器本地完成，本页离线可用、不联网、不收集任何数据。</span></div>
+  </section>
+
+  <section class="card" id="report" aria-live="polite" aria-label="体检报告">
+    <div id="report-body"></div>
+  </section>
+
+  <footer>
+    <p><b>范围说明（不夸大）：</b>本演示页是简化版，只查 ZIP 的中央目录声明值（不读数据区、不验 CRC），严重级可能与 CLI 不同；完整版 unpackvet CLI 查 ZIP 与未压缩 TAR。体检只能发现目录层面的结构性风险，<b>不是杀毒软件</b>，判「没发现结构问题」也不等于保证文件内容安全（ok ≠ 安全）——来历不明的包，即使体检通过也请谨慎打开里面的程序。</p>
+    <p>unpackvet 是独立的 MIT 开源项目：<a href="https://github.com/xiaoyuzhou21/unpackvet">github.com/xiaoyuzhou21/unpackvet</a>。本页为单文件离线演示，无外部资源。</p>
+  </footer>
+</main>
+
+<script>
+"use strict";
+/* ============ 工具 ============ */
+function esc(s){
+  return String(s).replace(/[&<>"']/g,function(c){
+    return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];
+  });
+}
+function fmtBytes(n){
+  if(n<1024) return n+" B";
+  var u=["KB","MB","GB","TB"],i=-1;
+  do{n/=1024;i++;}while(n>=1024&&i<u.length-1);
+  return (n>=100?n.toFixed(0):n.toFixed(1))+" "+u[i];
+}
+var CRC_TABLE=null;
+function crc32(bytes){
+  if(!CRC_TABLE){
+    CRC_TABLE=new Int32Array(256);
+    for(var n=0;n<256;n++){
+      var c=n;
+      for(var k=0;k<8;k++) c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);
+      CRC_TABLE[n]=c;
+    }
+  }
+  var crc=-1;
+  for(var i=0;i<bytes.length;i++) crc=(crc>>>8)^CRC_TABLE[(crc^bytes[i])&0xFF];
+  return (crc^-1)>>>0;
+}
+var utf8Enc=new TextEncoder();
+function utf8(s){return utf8Enc.encode(s);}
+function hexBytes(arr){return new Uint8Array(arr);}
+
+/* ============ 程序化构造 ZIP（stored 方法） ============
+   entries: {nameBytes, data, flags, externalAttrs}
+   flags bit11 (0x800) = 文件名 UTF-8 标记；不设则模拟老式编码文件名。 */
+function buildZip(entries){
+  var chunks=[],central=[],offset=0;
+  entries.forEach(function(e){
+    var name=e.nameBytes,data=e.data,flags=e.flags||0;
+    var crc=crc32(data);
+    var local=new DataView(new ArrayBuffer(30));
+    local.setUint32(0,0x04034b50,true);      // local file header 签名
+    local.setUint16(4,20,true);              // version needed
+    local.setUint16(6,flags,true);
+    local.setUint16(8,0,true);               // method 0 = stored（不压缩）
+    local.setUint16(10,0,true);              // mod time
+    local.setUint16(12,0x21,true);           // mod date 1980-01-01
+    local.setUint32(14,crc,true);
+    local.setUint32(18,data.length,true);    // compressed size
+    local.setUint32(22,data.length,true);    // uncompressed size
+    local.setUint16(26,name.length,true);
+    local.setUint16(28,0,true);              // extra len
+    chunks.push(new Uint8Array(local.buffer),name,data);
+
+    var cen=new DataView(new ArrayBuffer(46));
+    cen.setUint32(0,0x02014b50,true);        // central directory 签名
+    cen.setUint16(4,(3<<8)|20,true);         // version made by: Unix
+    cen.setUint16(6,20,true);
+    cen.setUint16(8,flags,true);
+    cen.setUint16(10,0,true);
+    cen.setUint16(12,0,true);
+    cen.setUint16(14,0x21,true);
+    cen.setUint32(16,crc,true);
+    cen.setUint32(20,data.length,true);
+    cen.setUint32(24,data.length,true);
+    cen.setUint16(28,name.length,true);
+    // extra/comment/disk/internal attrs 均为 0
+    cen.setUint32(38,e.externalAttrs>>>0,true);
+    cen.setUint32(42,offset,true);           // local header offset
+    central.push(new Uint8Array(cen.buffer),name);
+
+    offset+=30+name.length+data.length;
+  });
+  var centralSize=central.reduce(function(a,c){return a+c.length;},0);
+  var eocd=new DataView(new ArrayBuffer(22));
+  eocd.setUint32(0,0x06054b50,true);         // end of central directory 签名
+  eocd.setUint16(8,entries.length,true);
+  eocd.setUint16(10,entries.length,true);
+  eocd.setUint32(12,centralSize,true);
+  eocd.setUint32(16,offset,true);
+  var all=chunks.concat(central,[new Uint8Array(eocd.buffer)]);
+  var total=all.reduce(function(a,c){return a+c.length;},0);
+  var out=new Uint8Array(total),pos=0;
+  all.forEach(function(c){out.set(c,pos);pos+=c.length;});
+  return out;
+}
+var FILE_ATTR=(0o100644<<16)>>>0, DIR_ATTR=(0o40755<<16)>>>0, UTF8_FLAG=0x800;
+
+/* ============ 三个内置样例 ============ */
+function sampleNormal(){
+  return buildZip([
+    {nameBytes:utf8("README.txt"),data:utf8("这是 unpackvet 的正常样例包。\n"),flags:UTF8_FLAG,externalAttrs:FILE_ATTR},
+    {nameBytes:utf8("docs/"),data:new Uint8Array(0),flags:UTF8_FLAG,externalAttrs:DIR_ATTR},
+    {nameBytes:utf8("docs/使用说明.txt"),data:utf8("解压前先体检，确认无误再解压。\n"),flags:UTF8_FLAG,externalAttrs:FILE_ATTR},
+    {nameBytes:utf8("photos/风景.jpg"),data:hexBytes([0xFF,0xD8,0xFF,0xE0,0,16,74,70,73,70,0,1,0xFF,0xD9]),flags:UTF8_FLAG,externalAttrs:FILE_ATTR},
+    {nameBytes:utf8("data/清单.csv"),data:utf8("名称,数量\n苹果,3\n"),flags:UTF8_FLAG,externalAttrs:FILE_ATTR}
+  ]);
+}
+function sampleEvil(){
+  var inner=buildZip([
+    {nameBytes:utf8("payload.txt"),data:utf8("内层包里的文件，解压工具通常不会自动检查它。\n"),flags:UTF8_FLAG,externalAttrs:FILE_ATTR}
+  ]);
+  return buildZip([
+    {nameBytes:utf8("说明.txt"),data:utf8("看起来人畜无害的说明文件。\n"),flags:UTF8_FLAG,externalAttrs:FILE_ATTR},
+    {nameBytes:utf8("../../系统目录/evil.txt"),data:utf8("路径穿越：想写到解压目录外面去。\n"),flags:UTF8_FLAG,externalAttrs:FILE_ATTR},
+    {nameBytes:utf8("发票.pdf.exe"),data:hexBytes([0x4D,0x5A,0x90,0x00]),flags:UTF8_FLAG,externalAttrs:FILE_ATTR},
+    {nameBytes:utf8("附件/内层.zip"),data:inner,flags:UTF8_FLAG,externalAttrs:FILE_ATTR}
+  ]);
+}
+function sampleGarbled(){
+  /* 文件名是 GBK 字节且不设 UTF-8 标记，模拟老式 Windows 中文压缩包。
+     中=D6D0 文=CEC4 报=B1A8 告=B8E6 照=D5D5 片=C6AC 家=BCD2 人=C8CB 合=BACF 影=D3B0 */
+  return buildZip([
+    {nameBytes:hexBytes([0xD6,0xD0,0xCE,0xC4,0xB1,0xA8,0xB8,0xE6,0x2E,0x74,0x78,0x74]),
+     data:utf8("文件名是 GBK 编码的「中文报告.txt」。\n"),flags:0,externalAttrs:FILE_ATTR},
+    {nameBytes:hexBytes([0xD5,0xD5,0xC6,0xAC,0x2F,0xBC,0xD2,0xC8,0xCB,0xBA,0xCF,0xD3,0xB0,0x2E,0x6A,0x70,0x67]),
+     data:hexBytes([0xFF,0xD8,0xFF,0xE0,0,16,74,70,73,70,0,1,0xFF,0xD9]),flags:0,externalAttrs:FILE_ATTR},
+    {nameBytes:utf8("readme.txt"),data:utf8("纯英文名不受编码问题影响。\n"),flags:0,externalAttrs:FILE_ATTR}
+  ]);
+}
+
+/* ============ 只读解析中央目录（不解压） ============ */
+function parseCentralDirectory(buf){
+  var bytes=new Uint8Array(buf),view=new DataView(buf);
+  var eocd=-1,scanStart=Math.max(0,bytes.length-22-65536);
+  for(var i=bytes.length-22;i>=scanStart;i--){
+    if(view.getUint32(i,true)===0x06054b50){eocd=i;break;}
+  }
+  if(eocd<0) throw new Error("没找到 ZIP 中央目录结尾标记（EOCD），这可能不是 ZIP 文件，或文件已损坏。");
+  var total=view.getUint16(eocd+10,true);
+  var cdOffset=view.getUint32(eocd+16,true);
+  if(total===0xFFFF||cdOffset===0xFFFFFFFF)
+    throw new Error("这是 ZIP64 大文件，演示页暂不解析；完整版 CLI 支持。");
+  var entries=[],pos=cdOffset;
+  for(var n=0;n<total;n++){
+    if(pos+46>bytes.length||view.getUint32(pos,true)!==0x02014b50)
+      throw new Error("中央目录在第 "+(n+1)+" 条处损坏或截断，无法继续只读解析。");
+    var nameLen=view.getUint16(pos+28,true);
+    var extraLen=view.getUint16(pos+30,true);
+    var commentLen=view.getUint16(pos+32,true);
+    var nameBytes=bytes.slice(pos+46,pos+46+nameLen);
+    entries.push({
+      versionMadeBy:view.getUint16(pos+4,true),
+      flags:view.getUint16(pos+8,true),
+      method:view.getUint16(pos+10,true),
+      compSize:view.getUint32(pos+20,true),
+      uncompSize:view.getUint32(pos+24,true),
+      externalAttrs:view.getUint32(pos+38,true),
+      nameBytes:nameBytes
+    });
+    pos+=46+nameLen+extraLen+commentLen;
+  }
+  entries.forEach(decodeName);
+  return entries;
+}
+function decodeName(e){
+  e.utf8Flag=!!(e.flags&UTF8_FLAG);
+  e.hasHighBytes=Array.prototype.some.call(e.nameBytes,function(b){return b>=0x80;});
+  e.nameUtf8=new TextDecoder("utf-8",{fatal:false}).decode(e.nameBytes);
+  e.nameGbk=null;e.mojibake=null;
+  if(!e.utf8Flag&&e.hasHighBytes){
+    try{e.nameGbk=new TextDecoder("gbk").decode(e.nameBytes);}catch(err){}
+    try{e.mojibake=new TextDecoder("windows-1252").decode(e.nameBytes);}catch(err){}
+  }
+  e.displayName=e.nameGbk||e.nameUtf8;
+  e.isDir=/\/$/.test(e.displayName);
+  var unixMode=(e.externalAttrs>>>16)&0xFFFF;
+  e.isSymlink=((unixMode&0o170000)===0o120000);
+}
+
+/* ============ 体检规则 ============ */
+var EXEC_EXT=/\.(exe|scr|com|bat|cmd|ps1|vbs|js|jse|wsf|msi|jar|dll|sh|app|dmg|pkg)$/i;
+var DOUBLE_EXT=/\.(pdf|docx?|xlsx?|pptx?|jpe?g|png|gif|txt|zip|rar|mp[34]|mov)\.(exe|scr|com|bat|cmd|ps1|vbs|js|jse|wsf|msi|jar|dll)$/i;
+var NESTED_EXT=/\.(zip|tar|tgz|tar\.gz|gz|bz2|xz|7z|rar)$/i;
+
+function analyze(entries){
+  var findings=[];
+  function add(level,title,detail,advice){
+    findings.push({level:level,title:title,detail:detail,advice:advice});
+  }
+  var totalComp=0,totalUncomp=0;
+  var seenExact={},seenLower={};
+
+  entries.forEach(function(e){
+    var name=e.displayName;
+    totalComp+=e.compSize;totalUncomp+=e.uncompSize;
+
+    /* 路径穿越 / 绝对路径 */
+    var segments=name.split(/[\\/]+/);
+    if(segments.indexOf("..")>=0)
+      add("high","路径穿越："+name,
+        "文件名里带 <code>..</code>，解压时可能把文件写到解压目录外面（覆盖系统或其它文件夹里的文件）。这是压缩包最经典的攻击手法（Zip Slip）。",
+        "不要解压；如确需其中文件，用只读方式逐个取出并改名。");
+    if(/^\//.test(name)||/^[a-zA-Z]:[\\/]/.test(name))
+      add("high","绝对路径："+name,
+        "条目使用绝对路径，解压工具若不拦截，会直接往该位置写文件。",
+        "不要直接解压；先确认来源可信。");
+    else if(name.indexOf("\\")>=0)
+      add("warn","反斜杠路径："+name,
+        "文件名含反斜杠，在 Windows 上可能被当作目录分隔符，绕过只检查正斜杠的工具。",
+        "在 Windows 上解压前先改名或换用会拦截的工具。");
+
+    /* 双扩展名伪装 / 可执行文件 */
+    if(DOUBLE_EXT.test(name))
+      add("high","双扩展名伪装："+name,
+        "看起来像文档/图片，真正的扩展名却是可执行程序。系统若隐藏扩展名，双击就会运行它而不是打开文档。",
+        "不要双击；除非你明确知道它是什么程序，否则删除。");
+    else if(EXEC_EXT.test(name)&&!e.isDir)
+      add("warn","可执行文件："+name,
+        "包里直接装着可运行的程序/脚本。体检只能指出它存在，无法判断它是否安全。",
+        "只运行来源可信、且你预期会收到的程序。");
+
+    /* 嵌套压缩包 */
+    if(NESTED_EXT.test(name)&&!e.isDir)
+      add("warn","嵌套压缩包："+name,
+        "包中包：外层体检看不到内层内容，恶意文件常藏在内层绕过检查。",
+        "把内层包单独再体检一次，再决定是否解压。");
+
+    /* 链接 */
+    if(e.isSymlink)
+      add("high","符号链接："+name,
+        "这是符号链接条目，解压后可能指向系统目录，后续条目再借它把文件写到外面。",
+        "不要用会还原链接的方式解压；普通文档包不应含链接。");
+
+    /* 中文乱码 */
+    if(!e.utf8Flag&&e.hasHighBytes){
+      var fix=e.nameGbk?("用 GBK 解码的修复预览：<code>"+esc(e.nameGbk)+"</code>"):"未能用 GBK 还原。";
+      var wrong=e.mojibake?("按西文编码误读会变成：<code>"+esc(e.mojibake)+"</code>。"):"";
+      add("warn","文件名疑似乱码（无 UTF-8 标记）："+(e.nameGbk||name),
+        "文件名含非 ASCII 字节但没设 UTF-8 标记，多为老式 GBK 编码。"+wrong+fix,
+        "用支持 GBK 文件名的工具解压，或先按修复预览改名，避免解出一堆乱码名。");
+    }
+
+    /* 加密 */
+    if(e.flags&1)
+      add("warn","条目已加密："+name,
+        "该条目带加密标记，体检无法看到内容，杀毒软件通常也扫不了。",
+        "只打开你预期加密、且密码来源可信的包。");
+
+    /* 解压炸弹比例（单条目） */
+    if(e.compSize>0&&e.uncompSize>=1024*1024){
+      var ratio=e.uncompSize/e.compSize;
+      if(ratio>100)
+        add("high","疑似解压炸弹："+name,
+          "压缩后 "+fmtBytes(e.compSize)+"，解开却有 "+fmtBytes(e.uncompSize)+"（约 "+Math.round(ratio)+" 倍）。极端膨胀比是 zip 炸弹的典型特征。",
+          "不要解压；确认这真的是你预期的文件。");
+      else if(ratio>50)
+        add("info","膨胀比较高："+name,
+          "压缩后 "+fmtBytes(e.compSize)+"，解开 "+fmtBytes(e.uncompSize)+"（约 "+Math.round(ratio)+" 倍）。文本类文件可能正常，但值得留意。",
+          "留意磁盘空间，来源不明时先别解。");
+    }
+
+    /* 重复 / 大小写冲突 */
+    if(seenExact[name])
+      add("warn","重名条目："+name,
+        "同名条目出现多次，解压时后者会覆盖前者，可能被用来偷换文件。",
+        "逐个核对，确认哪一份才是你要的。");
+    seenExact[name]=true;
+    var lower=name.toLowerCase();
+    if(seenLower[lower]&&seenLower[lower]!==name)
+      add("warn","大小写冲突："+seenLower[lower]+" 与 "+name,
+        "两个文件名只差大小写。在 macOS/Windows 的默认文件系统上它们会互相覆盖。",
+        "解压前先改名区分，或在大小写敏感的目录里处理。");
+    seenLower[lower]=name;
+
+    /* 噪音文件 */
+    if(/(^|\/)__MACOSX\//.test(name)||/(^|\/)\.DS_Store$/.test(name))
+      add("info","系统噪音文件："+name,
+        "macOS 打包时带入的元数据文件，一般无害，只是解压后多出无用文件。",
+        "可忽略，解压后删掉即可。");
+  });
+
+  /* 整体指标 */
+  if(totalComp>0&&totalUncomp>=10*1024*1024&&totalUncomp/totalComp>100)
+    add("high","整包膨胀比异常",
+      "整包压缩后 "+fmtBytes(totalComp)+"，解开约 "+fmtBytes(totalUncomp)+"（约 "+Math.round(totalUncomp/totalComp)+" 倍），疑似解压炸弹。",
+      "不要解压，先核实来源。");
+  if(entries.length>10000)
+    add("warn","条目数量异常多（"+entries.length+" 条）",
+      "条目过多可能让解压工具卡死或耗尽磁盘 inode。",
+      "确认这是预期的包，再分批处理。");
+  if(entries.length===0)
+    add("info","空压缩包","中央目录里没有任何条目。","确认文件是否下载完整。");
+
+  var order={high:0,warn:1,info:2};
+  findings.sort(function(a,b){return order[a.level]-order[b.level];});
+  return {findings:findings,totalComp:totalComp,totalUncomp:totalUncomp};
+}
+
+/* ============ 报告渲染 ============ */
+var SEV_LABEL={high:"危险",warn:"注意",info:"提示"};
+function renderReport(sourceLabel,byteLength,entries,result){
+  var findings=result.findings;
+  var hasHigh=findings.some(function(f){return f.level==="high";});
+  var hasWarn=findings.some(function(f){return f.level==="warn";});
+  var verdict=hasHigh?{cls:"bad",text:"⛔ 拦截"}
+             :hasWarn?{cls:"warn",text:"⚠️ 谨慎"}
+             :{cls:"ok",text:"✅ 可解压"};
+  var ratio=result.totalComp>0?(result.totalUncomp/result.totalComp):1;
+
+  var html="";
+  html+='<div class="verdict"><span class="badge '+verdict.cls+'">'+verdict.text+'</span>'
+       +'<span class="src">'+esc(sourceLabel)+' · '+fmtBytes(byteLength)+'</span></div>';
+  html+='<div class="stats">'
+       +'<div class="stat"><div class="k">条目数</div><div class="v">'+entries.length+'</div></div>'
+       +'<div class="stat"><div class="k">发现问题</div><div class="v">'+findings.length+'</div></div>'
+       +'<div class="stat"><div class="k">解压后约</div><div class="v">'+fmtBytes(result.totalUncomp)+'</div></div>'
+       +'<div class="stat"><div class="k">膨胀比</div><div class="v">'+ratio.toFixed(1)+'×</div></div>'
+       +'</div>';
+
+  html+="<h3>发现列表</h3>";
+  if(findings.length===0){
+    html+='<div class="clean">目录层面未发现路径穿越、伪装扩展名、乱码、链接或炸弹比例等问题。提醒：这不等于内容杀毒通过，来历不明的程序仍不要运行。</div>';
+  }else{
+    findings.forEach(function(f){
+      html+='<div class="finding '+f.level+'"><span class="sev '+f.level+'">'+SEV_LABEL[f.level]+'</span>'
+           +'<span class="title">'+esc(f.title)+'</span>'
+           +"<p>"+f.detail+"</p>"
+           +'<p class="advice">建议：'+esc(f.advice)+"</p></div>";
+    });
+  }
+
+  html+="<h3>条目清单（中央目录，只读）</h3><ul class=\"entries\">";
+  entries.forEach(function(e){
+    var tags="";
+    if(e.isDir) tags+='<span class="tag">目录</span>';
+    if(e.isSymlink) tags+='<span class="tag bad">符号链接</span>';
+    if(DOUBLE_EXT.test(e.displayName)) tags+='<span class="tag bad">双扩展名</span>';
+    else if(EXEC_EXT.test(e.displayName)&&!e.isDir) tags+='<span class="tag warn">可执行</span>';
+    if(NESTED_EXT.test(e.displayName)&&!e.isDir) tags+='<span class="tag warn">嵌套包</span>';
+    if(e.flags&1) tags+='<span class="tag warn">加密</span>';
+    if(!e.utf8Flag&&e.hasHighBytes) tags+='<span class="tag warn">疑似 GBK</span>';
+    html+='<li><div class="ename">'+esc(e.displayName)+tags+"</div>";
+    if(e.nameGbk&&e.mojibake)
+      html+='<div class="fix">误读：<span class="from">'+esc(e.mojibake)+'</span> → 修复预览：<span class="to">'+esc(e.nameGbk)+"</span></div>";
+    html+='<div class="emeta">压缩 '+fmtBytes(e.compSize)+" · 解压后 "+fmtBytes(e.uncompSize)
+         +" · 方法 "+(e.method===0?"stored":e.method===8?"deflate":"#"+e.method)
+         +" · 文件名编码 "+(e.utf8Flag?"UTF-8":(e.hasHighBytes?"未标记（疑似 GBK）":"ASCII"))
+         +"</div></li>";
+  });
+  html+="</ul>";
+
+  var report=document.getElementById("report");
+  document.getElementById("report-body").innerHTML=html;
+  report.classList.add("show");
+  report.scrollIntoView({behavior:"smooth",block:"start"});
+}
+function renderError(msg){
+  var report=document.getElementById("report");
+  document.getElementById("report-body").innerHTML='<div class="err">'+esc(msg)+"</div>";
+  report.classList.add("show");
+  report.scrollIntoView({behavior:"smooth",block:"start"});
+}
+function checkBytes(sourceLabel,bytes){
+  try{
+    var buf=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength);
+    var entries=parseCentralDirectory(buf);
+    renderReport(sourceLabel,bytes.byteLength,entries,analyze(entries));
+  }catch(err){
+    renderError("检查失败："+err.message);
+  }
+}
+
+/* ============ 交互 ============ */
+document.getElementById("btn-normal").addEventListener("click",function(){
+  checkBytes("内置样例① 正常包（现场构造）",sampleNormal());
+});
+document.getElementById("btn-evil").addEventListener("click",function(){
+  checkBytes("内置样例② 恶意包（现场构造）",sampleEvil());
+});
+document.getElementById("btn-garbled").addEventListener("click",function(){
+  checkBytes("内置样例③ 中文乱码包（现场构造）",sampleGarbled());
+});
+document.getElementById("file-input").addEventListener("change",function(ev){
+  var file=ev.target.files&&ev.target.files[0];
+  if(!file) return;
+  file.arrayBuffer().then(function(buf){
+    checkBytes("本地文件："+file.name,new Uint8Array(buf));
+  }).catch(function(){
+    renderError("读取文件失败，请重新选择。");
+  });
+  ev.target.value="";
+});
+</script>
+</body>
+</html>

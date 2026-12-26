@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo fmt --check
+
+      - name: Clippy (warnings are errors)
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --locked --all-targets
+
+  release:
+    name: release (linux x86_64)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify tag matches Cargo version
+        shell: bash
+        run: |
+          version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          test "v$version" = "$GITHUB_REF_NAME"
+
+      - name: Build release binary
+        run: cargo build --locked --release
+
+      - name: Smoke-test the binary (strict)
+        shell: bash
+        run: |
+          bin=./target/release/unpackvet
+          test "$("$bin" --version)" = "unpackvet ${GITHUB_REF_NAME#v}"
+          "$bin" check examples/normal.zip > /dev/null
+          "$bin" check examples/gbk.zip > /dev/null
+          set +e
+          "$bin" check examples/evil.zip > /dev/null; test $? -eq 1
+          "$bin" check examples/bomb.zip > /dev/null; test $? -eq 1
+          "$bin" check examples/link.tar > /dev/null; test $? -eq 1
+          "$bin" check examples/normal.zip --json | grep -q '"verdict":"ok"'
+          set -e
+
+      - name: Package release assets
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/release/unpackvet dist/unpackvet-linux-x86_64
+          cp demo/index.html dist/unpackvet-demo.html
+          cd dist && sha256sum unpackvet-linux-x86_64 unpackvet-demo.html > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/unpackvet-linux-x86_64 \
+            dist/unpackvet-demo.html \
+            dist/SHA256SUMS.txt \
+            --title "unpackvet $GITHUB_REF_NAME" \
+            --notes "Pre-extraction archive checker for ZIP and uncompressed TAR. Linux x86_64 binary, offline Chinese demo page, and SHA256 sums. Other platforms: build from source with \`cargo build --release --locked\`. Not yet on crates.io. ZIP checking reads only the central directory's declared values; ok does not mean safe — see README Limitations."

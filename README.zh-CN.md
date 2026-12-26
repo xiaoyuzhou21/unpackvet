@@ -1,0 +1,231 @@
+简体中文 | [English](README.md)
+
+# unpackvet
+
+> 解压之前，先给压缩包做一次体检。
+
+`unpackvet` 是一个小巧、只读的解压前检查工具，面向 ZIP 和**未压缩的**
+TAR 压缩包。它只检查压缩包的元数据——条目名、链接、声明的大小与
+结构——提前报出那些通常在解压之后才爆雷的问题：路径穿越（Zip-Slip）、
+指向包外的符号链接/硬链接、解压炸弹比例、嵌套压缩包、双扩展名伪装、
+大小写冲突、Windows 保留名，以及 ZIP 里没标 UTF-8、很可能是老式
+GBK 中文编码的文件名（并给出解码后的预览名）。
+
+它为「当门禁」而设计：人可以在解压下载文件前先跑一遍；AI agent 或
+CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入解压步骤。
+
+## unpackvet 是什么——以及不是什么
+
+unpackvet 只替代压缩包工作流中的一个切片：**解压前检查**。说清楚：
+
+- ❌ **不是解压器。** unpackvet 永远不解压、不写入、不修改压缩包内容。
+  解压仍然交给你的常用工具。
+- ❌ **不是杀毒软件。** 它不扫描文件内容查恶意软件，也不声称某个包
+  「安全」——只报告其结构是否触发了下述检查。**ok ≠ 安全。**
+- ❌ **只支持 ZIP 和未压缩 TAR。** gzip/bzip2/xz/zstd 压缩的 TAR
+  （`.tar.gz`、`.tgz` 等）、RAR、7z 都**不支持**，会以
+  `UNSUPPORTED_FORMAT` 明确报告、退出码 `2`，绝不悄悄放行。
+- ❌ **与 WinRAR、7-Zip 无任何关联**，也与其他解压软件无关联。
+
+## 状态
+
+v0.1.0。二进制体积：562,432 字节（约 549 KiB），2026-12-26 在
+Linux x86_64 上 release 构建并 strip 后实测；其他平台会有差异，
+没实测过的数字我们不报。
+
+## 安装
+
+从 [Release 页](https://github.com/xiaoyuzhou21/unpackvet/releases)
+下载 Linux x86_64 二进制，或从源码构建（尚未发布到 crates.io）：
+
+```sh
+git clone https://github.com/xiaoyuzhou21/unpackvet.git
+cd unpackvet
+cargo build --release --locked
+./target/release/unpackvet check some-archive.zip
+```
+
+另有单文件离线中文演示页（[demo/index.html](demo/index.html)，Release
+里也附带），在浏览器里检查 ZIP 的中央目录，文件不离开你的设备。
+演示页是 CLI 规则的简化版。
+
+## 用法
+
+```sh
+unpackvet check <file> [--json] [--max-ratio N]
+```
+
+| 选项            | 含义                                                                 |
+| --------------- | -------------------------------------------------------------------- |
+| `--json`        | 输出机器可读的 JSON（单行），而非人类可读报告。                      |
+| `--max-ratio N` | 当条目/整包的未压缩:压缩比例超过 `N` 时报告。默认 100；仅当条目（或整包）未压缩大小至少 10 MiB 时才报，避免小文件误报。 |
+
+### 退出码
+
+| 退出码 | 含义                                                                 |
+| ------ | -------------------------------------------------------------------- |
+| `0`    | 检查完成：无 `high`/`critical` 级发现（可能仍有警告）。             |
+| `1`    | 已拦截：至少一项 `high`/`critical` 级发现。不要解压。               |
+| `2`    | 用法或解析错误：参数错误、文件不可读、格式不支持或压缩包损坏。什么都没验证过——应视为「未知」，而非「安全」。 |
+
+### 示例（人类可读输出，真实捕获）
+
+```text
+$ unpackvet check examples/evil.zip
+结论: 先别解压，这个包有危险项。
+文件: examples/evil.zip（ZIP）
+里面有 5 个条目，压缩后 215 B，解压后约 261 B。
+
+发现 4 个问题:
+
+1. [严重危险] 文件名里带 ../，解压时可能写到你选的文件夹外面去（Zip-Slip）
+   文件: ../../evil.txt
+   怎么办: 不要解压这个包；来源不可信就直接删掉
+
+2. [危险] 和包里的「A.txt」只差大小写，在 Windows/macOS 上解压会互相覆盖
+   文件: a.txt
+   怎么办: 先别直接解压；让发送方改名，或在大小写敏感的文件系统里处理
+
+3. [危险] 双扩展名伪装：看起来像 .pdf 文件，其实是可执行的 .exe 程序
+   文件: 发票.pdf.exe
+   怎么办: 不要双击打开；这多半是伪装成文档/图片的病毒
+
+4. [注意] 包里还套着一个压缩包，里面的内容这次没检查到
+   文件: inner.zip
+   怎么办: 解压后对里面的包再跑一次 unpackvet check
+
+（unpackvet 只读检查结构，没有解压、没有写任何文件；ok 不等于安全。）
+$ echo $?
+1
+```
+
+### 示例（JSON 输出，真实捕获，美化排版）
+
+```sh
+unpackvet check examples/evil.zip --json
+```
+
+```json
+{
+  "tool": "unpackvet",
+  "version": "0.1.0",
+  "file": "examples/evil.zip",
+  "format": "zip",
+  "entries": 5,
+  "total_uncompressed": 261,
+  "total_compressed": 215,
+  "verdict": "block",
+  "findings": [
+    {"severity": "critical", "code": "PATH_TRAVERSAL", "entry": "../../evil.txt",
+     "message": "文件名里带 ../，解压时可能写到你选的文件夹外面去（Zip-Slip）",
+     "suggestion": "不要解压这个包；来源不可信就直接删掉"},
+    {"severity": "high", "code": "CASE_COLLISION", "entry": "a.txt",
+     "message": "和包里的「A.txt」只差大小写，在 Windows/macOS 上解压会互相覆盖",
+     "suggestion": "先别直接解压；让发送方改名，或在大小写敏感的文件系统里处理"},
+    {"severity": "high", "code": "DOUBLE_EXTENSION", "entry": "发票.pdf.exe",
+     "message": "双扩展名伪装：看起来像 .pdf 文件，其实是可执行的 .exe 程序",
+     "suggestion": "不要双击打开；这多半是伪装成文档/图片的病毒"},
+    {"severity": "warn", "code": "NESTED_ARCHIVE", "entry": "inner.zip",
+     "message": "包里还套着一个压缩包，里面的内容这次没检查到",
+     "suggestion": "解压后对里面的包再跑一次 unpackvet check"}
+  ]
+}
+```
+
+字段说明：
+
+- `format`：`"zip"`、`"tar"`、`"unsupported"`（认得出但不支持的格式，
+  退出码 `2`）或 `"unknown"`（用法/解析错误，退出码 `2`，另带
+  `error` 字段）。
+- `verdict`：`"ok"`（无 `warn` 及以上发现）、`"warn"`（只有 `warn`
+  发现）或 `"block"`（存在 `high`/`critical`）。注意不支持格式与
+  解析错误时 `verdict` 也是 `"block"`、退出码为 `2`——请先按退出码
+  分支。
+- `findings[].severity`：`"info" | "warn" | "high" | "critical"`
+  （`info` 为契约保留级别，当前检查不产生）。
+- `findings[].preview`：可选；`ENCODING_LEGACY` 时为按 GBK 解码的
+  文件名，与已解码展示的 `entry` 相同，不是「乱码原文与预览对照」。
+
+## 检查项
+
+| Code                       | 严重级 | 检查内容                                                                 |
+| -------------------------- | ------ | ------------------------------------------------------------------------ |
+| `PATH_TRAVERSAL`           | critical | 条目路径含 `..` 段、会逃出解压目录（Zip-Slip）。                      |
+| `ABSOLUTE_PATH`            | high   | 条目路径为绝对路径（`/etc/...`、`C:\...`、`\\share\...`）。             |
+| `SYMLINK`                  | warn，目标为绝对路径或含 `..` 时 **high** | 符号链接条目。ZIP 里链接目标在数据区，unpackvet 不读数据区，故 ZIP 符号链接恒为 `warn`（看不到指向哪，不拦截）。 |
+| `HARDLINK`                 | warn，目标为绝对路径或含 `..` 时 **high** | 硬链接条目。                                     |
+| `BOMB_RATIO`               | high   | 未压缩:压缩比例超过 `--max-ratio`（解压炸弹信号）。                      |
+| `ENCRYPTED`                | high   | 条目已加密，解压前无法验证其内容。                                       |
+| `DOUBLE_EXTENSION`         | high   | 文件名伪装真实类型，如 `invoice.pdf.exe`、`photo.jpg.scr`。              |
+| `CASE_COLLISION`           | high   | 两个条目仅大小写不同（`Readme.md` 与 `README.md`），在大小写不敏感的文件系统上会冲突。 |
+| `UNSUPPORTED_FORMAT`       | high，退出码 `2` | gzip/bzip2/xz/zstd/RAR/7z 等明确报告，不假装检查过。          |
+| `LONG_PATH`                | warn   | 路径超过 260 字符或单段超过 255，Windows 解压可能失败。                  |
+| `EXECUTABLE`               | warn   | 条目为可执行/脚本类型（`.exe`、`.bat`、`.sh` 等）——值得看一眼，不等于有害。 |
+| `NESTED_ARCHIVE`           | warn   | 条目本身是压缩包；解压它之前应递归检查。                                 |
+| `DUPLICATE_ENTRY`          | warn   | 同一条目路径出现多次，后者会静默覆盖前者。                               |
+| `WINDOWS_RESERVED`         | warn   | 文件名是 Windows 保留设备名（`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`）、含 Windows 非法字符，或以 Windows 会剥掉的空格/点结尾。 |
+| `ENCODING_LEGACY`          | warn   | ZIP 条目名非 ASCII 且没标 UTF-8；unpackvet 按 GBK 解码并以 `entry`/`preview` 展示。合法 UTF-8 名只是漏标也会被报——这是已知误报形态。 |
+
+## 限制（相信结论前先读）
+
+- **ZIP 只查中央目录的声明值。** 不读本地头与数据区、不验 CRC，
+  条目大小/比例都是目录里声明的数字，精心构造的包可以撒谎。
+  unpackvet 验证的是「声明的结构」，不是你实际解压出的字节。
+- **ok ≠ 安全。** 没有结构发现，不代表文件内容、恶意软件或发送方
+  意图没问题。
+- **硬上限：** 超过 2 GiB、超过 1,000,000 个条目、文件名/链接目标
+  超过 64 KiB 的包会被拒绝（退出码 `2`）。不支持分卷 ZIP。
+- **终端注入未防：** 人类报告原样打印条目名，恶意文件名可能含终端
+  转义序列；脚本里请用 `--json`。
+- **演示页是简化版**（只查 ZIP 中央目录），严重级可能与 CLI 不同。
+
+## 把 unpackvet 当 agent / CI 门禁
+
+```sh
+unpackvet check "$ARCHIVE" --json > unpackvet-report.json
+case $? in
+  0) echo "no high/critical findings; extraction may proceed" ;;
+  1) echo "blocked by unpackvet; do not extract" >&2; exit 1 ;;
+  2) echo "unpackvet could not verify this archive; stopping" >&2; exit 2 ;;
+esac
+```
+
+AI agent 的调用规则见 [SKILL.md](SKILL.md)。MCP 接口草案（尚未实现）
+见 [docs/mcp.md](docs/mcp.md)。
+
+样例包在 [examples/](examples/)（`normal.zip`、`evil.zip`、
+`gbk.zip`、`bomb.zip`、`link.tar` 及生成脚本）。
+
+## 路线图
+
+- 之后视需求：嵌套包递归检查、可配置严重级阈值、MCP server 模式
+  （见 [docs/mcp.md](docs/mcp.md)），以及可能的更多格式（压缩 TAR、
+  RAR、7z 明确**不在** v0.1 范围内）。
+
+## 同系列工具
+
+unpackvet 是一个面向 AI 时代的小型工具组合中的一员——受众不同，标准
+共通：agent-first 接口（JSON + 退出码）、极小且实测的二进制、一条
+命令上手、MIT 许可、范围声明诚实。
+
+| 项目 | 受众 | 补的切片 |
+| ---- | ---- | -------- |
+| [pipefit](https://github.com/xiaoyuzhou21/pipefit) | 开发者 | 给 CLI 做 agent 友好度评分；校验/打包/验证 agent Skill。 |
+| [enclofit](https://github.com/xiaoyuzhou21/enclofit) | 创客 | 参数化电子外壳生成器（JSON 进，STL + 校验报告出）。 |
+| [sendvet](https://github.com/xiaoyuzhou21/sendvet) | 办公用户 | 发送 Word/Excel/PPT 前检查隐藏数据。 |
+| **unpackvet**（本仓库） | 任何收到压缩包的人 | 给人和他们的 agent 用的解压前体检。 |
+
+## 致谢
+
+unpackvet 是 clean-room 自研实现。我们尊重并作为先行参照（未复制任何
+代码）的相邻项目包括 NanaZip、ouch、zipcheck，以及大家仍会用来完成
+实际解压步骤的众多解压软件——包括 WinRAR 和 7-Zip。
+
+## 参与贡献
+
+见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全报告见
+[SECURITY.md](SECURITY.md)。
+
+## 许可证
+
+MIT。见 [LICENSE](LICENSE)。

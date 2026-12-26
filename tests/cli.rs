@@ -1,0 +1,611 @@
+//! 集成测试：程序化构造 ZIP / TAR 字节，跑真实二进制断言退出码与输出。
+//! 不依赖任何外部样例文件。
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn run_unpackvet(file_name: &str, bytes: &[u8], extra_args: &[&str]) -> (i32, String, String) {
+    let n = SEQ.fetch_add(1, Ordering::SeqCst);
+    let dir: PathBuf =
+        std::env::temp_dir().join(format!("unpackvet-test-{}-{n}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(file_name);
+    fs::write(&path, bytes).unwrap();
+    let out: Output = Command::new(env!("CARGO_BIN_EXE_unpackvet"))
+        .arg("check")
+        .arg(&path)
+        .args(extra_args)
+        .output()
+        .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn run_args(args: &[&str]) -> (i32, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_unpackvet"))
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// ZIP 构造器（stored / 伪造中央目录尺寸）
+// ---------------------------------------------------------------------------
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+struct Z {
+    name: Vec<u8>,
+    flags: u16,
+    ext_attrs: u32,
+    method: u16,
+    data: Vec<u8>,
+    /// 中央目录里声称的尺寸（None = 用 data 实际长度）。
+    claimed: Option<(u64, u64)>, // (compressed, uncompressed)
+}
+
+fn z(name: &str, data: &[u8]) -> Z {
+    Z {
+        name: name.as_bytes().to_vec(),
+        flags: 0x0800, // UTF-8
+        ext_attrs: 0o100644 << 16,
+        method: 0,
+        data: data.to_vec(),
+        claimed: None,
+    }
+}
+
+fn build_zip(entries: &[Z]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut offsets = Vec::new();
+    for e in entries {
+        offsets.push(out.len() as u32);
+        let (comp, uncomp) = e
+            .claimed
+            .unwrap_or((e.data.len() as u64, e.data.len() as u64));
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&e.flags.to_le_bytes());
+        out.extend_from_slice(&e.method.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // time
+        out.extend_from_slice(&0u16.to_le_bytes()); // date
+        out.extend_from_slice(&crc32(&e.data).to_le_bytes());
+        out.extend_from_slice(&(comp as u32).to_le_bytes());
+        out.extend_from_slice(&(uncomp as u32).to_le_bytes());
+        out.extend_from_slice(&(e.name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(&e.name);
+        out.extend_from_slice(&e.data);
+    }
+    let cd_start = out.len();
+    for (e, off) in entries.iter().zip(&offsets) {
+        let (comp, uncomp) = e
+            .claimed
+            .unwrap_or((e.data.len() as u64, e.data.len() as u64));
+        out.extend_from_slice(b"PK\x01\x02");
+        out.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&e.flags.to_le_bytes());
+        out.extend_from_slice(&e.method.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc32(&e.data).to_le_bytes());
+        out.extend_from_slice(&(comp as u32).to_le_bytes());
+        out.extend_from_slice(&(uncomp as u32).to_le_bytes());
+        out.extend_from_slice(&(e.name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra
+        out.extend_from_slice(&0u16.to_le_bytes()); // comment
+        out.extend_from_slice(&0u16.to_le_bytes()); // disk
+        out.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        out.extend_from_slice(&e.ext_attrs.to_le_bytes());
+        out.extend_from_slice(&off.to_le_bytes());
+        out.extend_from_slice(&e.name);
+    }
+    let cd_size = out.len() - cd_start;
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(cd_size as u32).to_le_bytes());
+    out.extend_from_slice(&(cd_start as u32).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+    out
+}
+
+/// ZIP64：普通 EOCD 全哨兵 + ZIP64 EOCD 记录/定位器 + 条目 0x0001 附加字段。
+fn build_zip64(name: &str, uncomp: u64, comp: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    // 本地头（尺寸哨兵，真实值只在中央目录附加字段里）
+    out.extend_from_slice(b"PK\x03\x04");
+    out.extend_from_slice(&45u16.to_le_bytes());
+    out.extend_from_slice(&0x0800u16.to_le_bytes());
+    out.extend_from_slice(&8u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // crc
+    out.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    out.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(&[0u8; 16]); // 假数据区
+
+    let cd_start = out.len();
+    let mut extra = Vec::new();
+    extra.extend_from_slice(&0x0001u16.to_le_bytes());
+    extra.extend_from_slice(&16u16.to_le_bytes());
+    extra.extend_from_slice(&uncomp.to_le_bytes());
+    extra.extend_from_slice(&comp.to_le_bytes());
+
+    out.extend_from_slice(b"PK\x01\x02");
+    out.extend_from_slice(&45u16.to_le_bytes());
+    out.extend_from_slice(&45u16.to_le_bytes());
+    out.extend_from_slice(&0x0800u16.to_le_bytes());
+    out.extend_from_slice(&8u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    out.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(0o100644u32 << 16).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // local offset
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(&extra);
+    let cd_size = out.len() - cd_start;
+
+    // ZIP64 EOCD 记录
+    let rec_start = out.len();
+    out.extend_from_slice(b"PK\x06\x06");
+    out.extend_from_slice(&44u64.to_le_bytes()); // record size - 12
+    out.extend_from_slice(&45u16.to_le_bytes());
+    out.extend_from_slice(&45u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // disk
+    out.extend_from_slice(&0u32.to_le_bytes()); // cd disk
+    out.extend_from_slice(&1u64.to_le_bytes()); // entries this disk
+    out.extend_from_slice(&1u64.to_le_bytes()); // total entries
+    out.extend_from_slice(&(cd_size as u64).to_le_bytes());
+    out.extend_from_slice(&(cd_start as u64).to_le_bytes());
+    // ZIP64 EOCD 定位器
+    out.extend_from_slice(b"PK\x06\x07");
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(rec_start as u64).to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    // 普通 EOCD（哨兵）
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    out.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    out.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    out.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+// ---------------------------------------------------------------------------
+// TAR 构造器（ustar）
+// ---------------------------------------------------------------------------
+
+struct T {
+    name: String,
+    typeflag: u8,
+    link: String,
+    body: Vec<u8>,
+    prefix: String,
+}
+
+fn t(name: &str, body: &[u8]) -> T {
+    T {
+        name: name.to_string(),
+        typeflag: b'0',
+        link: String::new(),
+        body: body.to_vec(),
+        prefix: String::new(),
+    }
+}
+
+fn tar_header(e: &T) -> [u8; 512] {
+    let mut h = [0u8; 512];
+    let put = |h: &mut [u8; 512], off: usize, bytes: &[u8]| {
+        let n = bytes.len().min(512 - off);
+        h[off..off + n].copy_from_slice(&bytes[..n]);
+    };
+    put(&mut h, 0, e.name.as_bytes());
+    put(&mut h, 100, b"0000644\0");
+    put(&mut h, 108, b"0000000\0");
+    put(&mut h, 116, b"0000000\0");
+    put(&mut h, 124, format!("{:011o} ", e.body.len()).as_bytes());
+    put(&mut h, 136, b"00000000000 ");
+    for b in &mut h[148..156] {
+        *b = b' ';
+    }
+    h[156] = e.typeflag;
+    put(&mut h, 157, e.link.as_bytes());
+    put(&mut h, 257, b"ustar\0");
+    put(&mut h, 263, b"00");
+    if !e.prefix.is_empty() {
+        put(&mut h, 345, e.prefix.as_bytes());
+    }
+    let sum: u64 = h.iter().map(|&b| b as u64).sum();
+    put(&mut h, 148, format!("{sum:06o}\0 ").as_bytes());
+    h
+}
+
+fn build_tar(entries: &[T]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for e in entries {
+        out.extend_from_slice(&tar_header(e));
+        out.extend_from_slice(&e.body);
+        let pad = (512 - e.body.len() % 512) % 512;
+        out.extend(std::iter::repeat(0u8).take(pad));
+    }
+    out.extend(std::iter::repeat(0u8).take(1024));
+    out
+}
+
+fn pax_record(key: &str, value: &str) -> Vec<u8> {
+    let mut len = key.len() + value.len() + 4; // 空格 + = + \n + 至少1位数字
+    loop {
+        let rec = format!("{len} {key}={value}\n");
+        if rec.len() == len {
+            return rec.into_bytes();
+        }
+        len = rec.len();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 用例
+// ---------------------------------------------------------------------------
+
+#[test]
+fn normal_zip_ok() {
+    let bytes = build_zip(&[z("readme.txt", b"hello"), z("docs/guide.md", b"# guide")]);
+    let (code, stdout, _) = run_unpackvet("ok.zip", &bytes, &[]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("没发现结构问题"), "{stdout}");
+    assert!(stdout.contains("2 个条目"), "{stdout}");
+
+    let (code, stdout, _) = run_unpackvet("ok.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("\"tool\":\"unpackvet\""), "{stdout}");
+    assert!(stdout.contains("\"format\":\"zip\""), "{stdout}");
+    assert!(stdout.contains("\"entries\":2"), "{stdout}");
+    assert!(stdout.contains("\"verdict\":\"ok\""), "{stdout}");
+    assert!(stdout.contains("\"findings\":[]"), "{stdout}");
+}
+
+#[test]
+fn empty_zip_ok() {
+    let bytes = build_zip(&[]);
+    let (code, stdout, _) = run_unpackvet("empty.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"entries\":0"), "{stdout}");
+}
+
+#[test]
+fn path_traversal_blocked() {
+    let bytes = build_zip(&[z("../evil.txt", b"x"), z("a/../../evil2.txt", b"x")]);
+    let (code, stdout, _) = run_unpackvet("slip.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"code\":\"PATH_TRAVERSAL\""), "{stdout}");
+    assert!(stdout.contains("\"severity\":\"critical\""), "{stdout}");
+    assert!(stdout.contains("\"verdict\":\"block\""), "{stdout}");
+
+    // 反斜杠穿越同样要抓。
+    let bytes = build_zip(&[z("..\\evil.txt", b"x")]);
+    let (code, stdout, _) = run_unpackvet("slip2.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("PATH_TRAVERSAL"), "{stdout}");
+}
+
+#[test]
+fn absolute_path_blocked() {
+    let bytes = build_zip(&[z("/etc/cron.d/evil", b"x")]);
+    let (code, stdout, _) = run_unpackvet("abs.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"code\":\"ABSOLUTE_PATH\""), "{stdout}");
+
+    let bytes = build_zip(&[z("C:/Windows/evil.txt", b"x")]);
+    let (code, stdout, _) = run_unpackvet("abs2.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("ABSOLUTE_PATH"), "{stdout}");
+}
+
+#[test]
+fn gbk_filename_preview() {
+    // 「中文发票.txt」的 GBK 字节，无 UTF-8 flag。
+    let mut e = z("placeholder.txt", b"invoice");
+    e.name = vec![
+        0xD6, 0xD0, 0xCE, 0xC4, 0xB7, 0xA2, 0xC6, 0xB1, b'.', b't', b'x', b't',
+    ];
+    e.flags = 0;
+    let bytes = build_zip(&[e]);
+    let (code, stdout, _) = run_unpackvet("gbk.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "warn 不应拦截: {stdout}");
+    assert!(stdout.contains("\"code\":\"ENCODING_LEGACY\""), "{stdout}");
+    assert!(stdout.contains("\"preview\":\"中文发票.txt\""), "{stdout}");
+    assert!(stdout.contains("\"verdict\":\"warn\""), "{stdout}");
+
+    let (code, stdout, _) = run_unpackvet("gbk.zip", &bytes, &[]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("文件名推测是: 中文发票.txt"), "{stdout}");
+}
+
+#[test]
+fn utf8_filename_no_encoding_finding() {
+    let bytes = build_zip(&[z("中文报告.txt", b"x")]); // 带 UTF-8 flag
+    let (code, stdout, _) = run_unpackvet("utf8.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(!stdout.contains("ENCODING_LEGACY"), "{stdout}");
+}
+
+#[test]
+fn double_extension_and_executable() {
+    let bytes = build_zip(&[z("发票.pdf.exe", b"MZ")]);
+    let (code, stdout, _) = run_unpackvet("fake.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"code\":\"DOUBLE_EXTENSION\""), "{stdout}");
+
+    let bytes = build_zip(&[z("setup.exe", b"MZ")]);
+    let (code, stdout, _) = run_unpackvet("setup.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "单纯可执行文件只提醒: {stdout}");
+    assert!(stdout.contains("\"code\":\"EXECUTABLE\""), "{stdout}");
+    assert!(stdout.contains("\"verdict\":\"warn\""), "{stdout}");
+}
+
+#[test]
+fn bomb_ratio_and_max_ratio_flag() {
+    // 中央目录声称 1 KiB → 20 MiB，膨胀约 20480 倍。
+    let mut e = z("big.bin", &[0u8; 1024]);
+    e.method = 8;
+    e.claimed = Some((1024, 20 * 1024 * 1024));
+    let bytes = build_zip(&[e]);
+    let (code, stdout, _) = run_unpackvet("bomb.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"code\":\"BOMB_RATIO\""), "{stdout}");
+    assert!(
+        stdout.contains("\"total_uncompressed\":20971520"),
+        "{stdout}"
+    );
+
+    // 膨胀 50 倍：默认上限 100 不报，--max-ratio 10 要报。
+    let mut e = z("mid.bin", &[0u8; 16]);
+    e.method = 8;
+    e.claimed = Some((400 * 1024, 20 * 1024 * 1024));
+    let bytes = build_zip(&[e]);
+    let (code, stdout, _) = run_unpackvet("mid.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(!stdout.contains("BOMB_RATIO"), "{stdout}");
+    let (code, stdout, _) = run_unpackvet("mid.zip", &bytes, &["--json", "--max-ratio", "10"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("BOMB_RATIO"), "{stdout}");
+}
+
+#[test]
+fn case_collision_blocked() {
+    let bytes = build_zip(&[z("Readme.txt", b"a"), z("README.txt", b"b")]);
+    let (code, stdout, _) = run_unpackvet("case.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"code\":\"CASE_COLLISION\""), "{stdout}");
+}
+
+#[test]
+fn duplicate_nested_encrypted_reserved_long() {
+    let mut enc = z("secret.txt", b"x");
+    enc.flags |= 0x0001; // 加密位
+    let long_name = format!("{}/file.txt", "a".repeat(270));
+    let bytes = build_zip(&[
+        z("dup.txt", b"1"),
+        z("dup.txt", b"2"),
+        z("inner.zip", b"PK"),
+        enc,
+        z("CON.txt", b"x"),
+        z(&long_name, b"x"),
+    ]);
+    let (code, stdout, _) = run_unpackvet("mix.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "加密条目为 high，应拦截: {stdout}");
+    for code_name in [
+        "DUPLICATE_ENTRY",
+        "NESTED_ARCHIVE",
+        "ENCRYPTED",
+        "WINDOWS_RESERVED",
+        "LONG_PATH",
+    ] {
+        assert!(stdout.contains(code_name), "缺少 {code_name}: {stdout}");
+    }
+}
+
+#[test]
+fn zip_symlink_warns() {
+    let mut e = z("link", b"/etc/passwd");
+    e.ext_attrs = 0o120777 << 16;
+    let bytes = build_zip(&[e]);
+    let (code, stdout, _) = run_unpackvet("link.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"code\":\"SYMLINK\""), "{stdout}");
+}
+
+#[test]
+fn zip64_parsed() {
+    let bytes = build_zip64("big.txt", 5_000_000_000, 1_000_000);
+    let (code, stdout, _) = run_unpackvet("zip64.zip", &bytes, &["--json"]);
+    // 膨胀 5000 倍且 >10MiB → 炸弹拦截；重点是 ZIP64 尺寸被正确读出。
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"entries\":1"), "{stdout}");
+    assert!(
+        stdout.contains("\"total_uncompressed\":5000000000"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("BOMB_RATIO"), "{stdout}");
+}
+
+#[test]
+fn tar_normal_and_prefix() {
+    let mut e = t("file.txt", b"hello tar");
+    e.prefix = "deep/dir".to_string();
+    let bytes = build_tar(&[e, t("other.md", b"# hi")]);
+    let (code, stdout, _) = run_unpackvet("ok.tar", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"format\":\"tar\""), "{stdout}");
+    assert!(stdout.contains("\"entries\":2"), "{stdout}");
+    assert!(stdout.contains("\"verdict\":\"ok\""), "{stdout}");
+}
+
+#[test]
+fn tar_symlink_and_hardlink_escape() {
+    let mut sym = t("escape", b"");
+    sym.typeflag = b'2';
+    sym.link = "../../etc/passwd".to_string();
+    let mut hard = t("hard", b"");
+    hard.typeflag = b'1';
+    hard.link = "/etc/shadow".to_string();
+    let mut ok_link = t("inside", b"");
+    ok_link.typeflag = b'2';
+    ok_link.link = "file.txt".to_string();
+    let bytes = build_tar(&[t("file.txt", b"x"), sym, hard, ok_link]);
+    let (code, stdout, _) = run_unpackvet("links.tar", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"code\":\"SYMLINK\""), "{stdout}");
+    assert!(stdout.contains("\"code\":\"HARDLINK\""), "{stdout}");
+    assert!(stdout.contains("\"severity\":\"high\""), "{stdout}");
+}
+
+#[test]
+fn tar_pax_path_traversal() {
+    let pax = T {
+        name: "pax_header".to_string(),
+        typeflag: b'x',
+        link: String::new(),
+        body: pax_record("path", "../pax-evil.txt"),
+        prefix: String::new(),
+    };
+    let bytes = build_tar(&[pax, t("innocent.txt", b"x")]);
+    let (code, stdout, _) = run_unpackvet("pax.tar", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("PATH_TRAVERSAL"), "{stdout}");
+    assert!(stdout.contains("../pax-evil.txt"), "{stdout}");
+    assert!(stdout.contains("\"entries\":1"), "pax 头不算条目: {stdout}");
+}
+
+#[test]
+fn unsupported_formats_exit_2() {
+    // gzip magic
+    let (code, stdout, _) =
+        run_unpackvet("x.tar.gz", &[0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0], &["--json"]);
+    assert_eq!(code, 2, "{stdout}");
+    assert!(
+        stdout.contains("\"code\":\"UNSUPPORTED_FORMAT\""),
+        "{stdout}"
+    );
+    assert!(stdout.contains("\"format\":\"unsupported\""), "{stdout}");
+
+    // 7z magic
+    let (code, stdout, _) = run_unpackvet(
+        "x.7z",
+        &[0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04],
+        &["--json"],
+    );
+    assert_eq!(code, 2, "{stdout}");
+    assert!(stdout.contains("UNSUPPORTED_FORMAT"), "{stdout}");
+
+    // RAR magic
+    let (code, stdout, _) = run_unpackvet(
+        "x.rar",
+        &[0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00],
+        &[],
+    );
+    assert_eq!(code, 2, "{stdout}");
+    assert!(stdout.contains("先别解压"), "{stdout}");
+}
+
+#[test]
+fn malformed_inputs_exit_2_no_panic() {
+    // 截断的 ZIP
+    let good = build_zip(&[z("a.txt", b"hello world")]);
+    let truncated = &good[..good.len() - 30];
+    let (code, _, stderr) = run_unpackvet("bad.zip", truncated, &[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(!stderr.contains("panic"), "{stderr}");
+
+    // 随机字节
+    let (code, stdout, _) =
+        run_unpackvet("junk.bin", b"not an archive at all........", &["--json"]);
+    assert_eq!(code, 2, "{stdout}");
+    assert!(stdout.contains("\"error\""), "{stdout}");
+    assert!(stdout.contains("\"verdict\":\"block\""), "{stdout}");
+
+    // 空文件
+    let (code, _, _) = run_unpackvet("empty.zip", b"", &[]);
+    assert_eq!(code, 2);
+
+    // 校验和错误的 tar
+    let mut tar = build_tar(&[t("a.txt", b"x")]);
+    tar[10] ^= 0xFF;
+    let (code, _, stderr) = run_unpackvet("bad.tar", &tar, &[]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(!stderr.contains("panic"), "{stderr}");
+}
+
+#[test]
+fn json_escaping() {
+    // 文件名含引号：JSON 必须转义，同时触发 Windows 非法字符提醒。
+    let bytes = build_zip(&[z("a\"b.txt", b"x")]);
+    let (code, stdout, _) = run_unpackvet("quote.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("a\\\"b.txt"), "{stdout}");
+    assert!(stdout.contains("WINDOWS_RESERVED"), "{stdout}");
+}
+
+#[test]
+fn cli_help_version_usage() {
+    let (code, stdout, _) = run_args(&["--help"]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("unpackvet check"), "{stdout}");
+
+    let (code, stdout, _) = run_args(&["--version"]);
+    assert_eq!(code, 0);
+    assert!(stdout.starts_with("unpackvet "), "{stdout}");
+
+    let (code, _, _) = run_args(&[]);
+    assert_eq!(code, 2);
+
+    let (code, _, _) = run_args(&["check"]);
+    assert_eq!(code, 2);
+
+    let (code, _, _) = run_args(&["check", "/nonexistent/nope.zip"]);
+    assert_eq!(code, 2);
+
+    let (code, _, _) = run_args(&["check", "x.zip", "--max-ratio", "abc"]);
+    assert_eq!(code, 2);
+}

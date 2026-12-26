@@ -1,0 +1,37 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Cargo.lock is committed for this binary crate; do not ignore it.
+
+# Local test archives and scratch output
+# (test fixtures are generated in code; real archives should not be committed)
+/tmp-archives/
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+!tests/fixtures/*.zip
+!tests/fixtures/*.tar
+!tests/fixtures/*.tar.gz
+!tests/fixtures/*.tgz
+!examples/*.zip
+!examples/*.tar
+
+# Editor / IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS noise
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local environment
+.env
+.env.*
+!.env.example
