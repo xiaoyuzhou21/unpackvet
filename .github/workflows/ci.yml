@@ -48,22 +48,44 @@ jobs:
       - name: Run tests
         run: cargo test --locked --all-targets
 
-  release:
-    name: release (linux x86_64)
+  build-release:
+    name: release build (${{ matrix.asset }})
     if: startsWith(github.ref, 'refs/tags/v')
     needs: test
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            binary: unpackvet
+            asset: unpackvet-linux-x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            binary: unpackvet
+            asset: unpackvet-macos-arm64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            binary: unpackvet
+            asset: unpackvet-macos-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary: unpackvet.exe
+            asset: unpackvet-windows-x86_64.exe
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Install stable Rust
+      - name: Install stable Rust with target
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
 
       - name: Cache cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
 
       - name: Verify tag matches Cargo version
         shell: bash
@@ -72,12 +94,12 @@ jobs:
           test "v$version" = "$GITHUB_REF_NAME"
 
       - name: Build release binary
-        run: cargo build --locked --release
+        run: cargo build --locked --release --target ${{ matrix.target }}
 
       - name: Smoke-test the binary (strict)
         shell: bash
         run: |
-          bin=./target/release/unpackvet
+          bin="./target/${{ matrix.target }}/release/${{ matrix.binary }}"
           test "$("$bin" --version)" = "unpackvet ${GITHUB_REF_NAME#v}"
           "$bin" check examples/normal.zip > /dev/null
           "$bin" check examples/gbk.zip > /dev/null
@@ -85,26 +107,50 @@ jobs:
           "$bin" check examples/evil.zip > /dev/null; test $? -eq 1
           "$bin" check examples/bomb.zip > /dev/null; test $? -eq 1
           "$bin" check examples/link.tar > /dev/null; test $? -eq 1
-          "$bin" check examples/normal.zip --json | grep -q '"verdict":"ok"'
           set -e
+          "$bin" check examples/normal.zip --json | grep -q '"verdict":"ok"'
 
-      - name: Package release assets
+      - name: Stage asset
         shell: bash
         run: |
           mkdir -p dist
-          cp target/release/unpackvet dist/unpackvet-linux-x86_64
+          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "dist/${{ matrix.asset }}"
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  release:
+    name: publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Add demo page and checksums
+        shell: bash
+        run: |
           cp demo/index.html dist/unpackvet-demo.html
-          cd dist && sha256sum unpackvet-linux-x86_64 unpackvet-demo.html > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          cd dist && sha256sum unpackvet-* > SHA256SUMS.txt && cat SHA256SUMS.txt && ls -l
 
       - name: Publish GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            dist/unpackvet-linux-x86_64 \
-            dist/unpackvet-demo.html \
-            dist/SHA256SUMS.txt \
+          gh release create "$GITHUB_REF_NAME" dist/* \
             --title "unpackvet $GITHUB_REF_NAME" \
-            --notes "Pre-extraction archive checker for ZIP and uncompressed TAR. Linux x86_64 binary, offline Chinese demo page, and SHA256 sums. Other platforms: build from source with \`cargo build --release --locked\`. Not yet on crates.io. ZIP checking reads only the central directory's declared values; ok does not mean safe — see README Limitations."
+            --notes "Pre-extraction archive checker for ZIP and uncompressed TAR. Binaries for Linux x86_64, macOS arm64/x86_64, Windows x86_64, plus offline Chinese demo page and SHA256 sums. Not yet on crates.io. ZIP checking reads only the central directory's declared values; ok does not mean safe — see README Limitations."

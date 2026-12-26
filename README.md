@@ -41,7 +41,7 @@ differ; we won't quote a number we haven't measured.
 
 ## Install
 
-Download the Linux x86_64 binary from the
+Download a binary (Linux x86_64, macOS arm64/x86_64, Windows x86_64) from the
 [latest release](https://github.com/xiaoyuzhou21/unpackvet/releases),
 or build from source (not yet published to crates.io):
 

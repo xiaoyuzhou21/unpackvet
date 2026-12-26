@@ -36,7 +36,7 @@ Linux x86_64 上 release 构建并 strip 后实测；其他平台会有差异，
 ## 安装
 
 从 [Release 页](https://github.com/xiaoyuzhou21/unpackvet/releases)
-下载 Linux x86_64 二进制，或从源码构建（尚未发布到 crates.io）：
+下载对应平台二进制（Linux x86_64、macOS arm64/x86_64、Windows x86_64），或从源码构建（尚未发布到 crates.io）：
 
 ```sh
 git clone https://github.com/xiaoyuzhou21/unpackvet.git
