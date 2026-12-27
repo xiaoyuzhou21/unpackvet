@@ -221,6 +221,7 @@ unpackvet 是一个面向 AI 时代的小型工具组合中的一员——受众
 | [pipefit](https://github.com/xiaoyuzhou21/pipefit) | 开发者 | 给 CLI 做 agent 友好度评分；校验/打包/验证 agent Skill。 |
 | [enclofit](https://github.com/xiaoyuzhou21/enclofit) | 创客 | 参数化电子外壳生成器（JSON 进，STL + 校验报告出）。 |
 | [sendvet](https://github.com/xiaoyuzhou21/sendvet) | 办公用户 | 发送 Word/Excel/PPT 前检查隐藏数据。 |
+| [allowvet](https://github.com/xiaoyuzhou21/allowvet) | Agent 用户 | 用 24 条危险动作审计 Claude Code / Codex / Cursor 放行规则，算爆炸半径。 |
 | **unpackvet**（本仓库） | 任何收到压缩包的人 | 给人和他们的 agent 用的解压前体检。 |
 
 ## 致谢

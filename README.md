@@ -241,6 +241,7 @@ MIT licensed, honest scope statements.
 | [pipefit](https://github.com/xiaoyuzhou21/pipefit) | Developers | Scores how agent-friendly a CLI is; validates/packs/verifies agent Skills. |
 | [enclofit](https://github.com/xiaoyuzhou21/enclofit) | Makers | Parametric electronics-enclosure generator (JSON in, STL + validation report out). |
 | [sendvet](https://github.com/xiaoyuzhou21/sendvet) | Office users | Checks Word/Excel/PPT files for hidden data before you send them. |
+| [allowvet](https://github.com/xiaoyuzhou21/allowvet) | Agent users | Audits Claude Code / Codex / Cursor allowlists against 24 dangerous commands; scores blast radius. |
 | **unpackvet** (this repo) | Everyone who receives an archive | Pre-extraction archive check for people and their agents. |
 
 ## Acknowledgements
