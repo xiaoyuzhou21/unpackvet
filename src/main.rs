@@ -3,6 +3,12 @@
 //! 只读检查 ZIP / TAR 压缩包，在解压之前发现路径穿越、链接、
 //! 解压炸弹、文件名乱码等问题。永不解压、永不写文件。
 //!
+//! Interface language: explicit `--lang zh|en` wins (any position);
+//! otherwise the locale decides (`LC_ALL` > `LC_MESSAGES` > `LANG`,
+//! first non-empty value; containing `zh` means Chinese, anything else
+//! English). Help, the human report and errors follow the language;
+//! JSON field names stay English (values follow the language).
+//!
 //! clean-room 自研实现，仅依据 ZIP (APPNOTE) 与 ustar 格式的公开结构描述。
 
 use std::collections::HashMap;
@@ -19,6 +25,64 @@ const MAX_ENTRIES: u64 = 1_000_000;
 const MAX_NAME_BYTES: usize = 64 * 1024;
 /// 整个归档文件读入上限（2 GiB）；超出明确报错而非 OOM。
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+// ---------------------------------------------------------------------------
+// 界面语言 / Interface language
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Lang {
+    Zh,
+    En,
+}
+
+impl Lang {
+    fn is_zh(self) -> bool {
+        self == Lang::Zh
+    }
+    /// Parse an explicit `--lang` value: `zh`, `zh-CN`, `zh_CN.UTF-8`, `en`, …
+    fn parse(value: &str) -> Option<Lang> {
+        let v = value.trim().to_ascii_lowercase();
+        if v == "zh" || v.starts_with("zh-") || v.starts_with("zh_") {
+            Some(Lang::Zh)
+        } else if v == "en" || v.starts_with("en-") || v.starts_with("en_") {
+            Some(Lang::En)
+        } else {
+            None
+        }
+    }
+    /// Locale detection, POSIX precedence: first non-empty of
+    /// LC_ALL, LC_MESSAGES, LANG decides; containing `zh` → Chinese.
+    fn from_env() -> Lang {
+        Self::detect(
+            env::var("LC_ALL").ok().as_deref(),
+            env::var("LC_MESSAGES").ok().as_deref(),
+            env::var("LANG").ok().as_deref(),
+        )
+    }
+    fn detect(lc_all: Option<&str>, lc_messages: Option<&str>, lang: Option<&str>) -> Lang {
+        for v in [lc_all, lc_messages, lang].into_iter().flatten() {
+            let v = v.trim();
+            if !v.is_empty() {
+                return if v.to_ascii_lowercase().contains("zh") {
+                    Lang::Zh
+                } else {
+                    Lang::En
+                };
+            }
+        }
+        Lang::En
+    }
+}
+
+/// Pick the string for the active language (Chinese first, as authored).
+fn pick<'a>(lang: Lang, zh: &'a str, en: &'a str) -> &'a str {
+    if lang.is_zh() {
+        zh
+    } else {
+        en
+    }
+}
 
 // ---------------------------------------------------------------------------
 // 数据模型
@@ -43,12 +107,15 @@ impl Severity {
             Severity::Critical => "critical",
         }
     }
-    fn zh(self) -> &'static str {
-        match self {
-            Severity::Info => "提示",
-            Severity::Warn => "注意",
-            Severity::High => "危险",
-            Severity::Critical => "严重危险",
+    /// Human-report label (vet-family terms: 警告/高/严重); the JSON
+    /// `severity` value (`as_str`) stays English and stable.
+    fn label(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (Severity::Info, Lang::Zh) => "提示",
+            (Severity::Warn, Lang::Zh) => "警告",
+            (Severity::High, Lang::Zh) => "高",
+            (Severity::Critical, Lang::Zh) => "严重",
+            _ => self.as_str(),
         }
     }
 }
@@ -135,13 +202,18 @@ impl Report {
 // CLI
 // ---------------------------------------------------------------------------
 
-const HELP: &str = "\
+const HELP_ZH: &str = "\
 unpackvet — 解压前体检（Archive preflight）
 
 用法:
-  unpackvet check <文件> [--json] [--max-ratio N]
-  unpackvet --help
+  unpackvet check <文件> [--json] [--max-ratio N] [--lang zh|en]
+  unpackvet --help [--lang zh|en]
   unpackvet --version
+
+语言:
+  --lang zh|en 显式优先（可放在任意位置，含 --help 与报错时）；
+  未指定时跟随 locale（LC_ALL > LC_MESSAGES > LANG，首个非空值含 zh
+  为中文，否则英文）。JSON 字段名始终为英文，值随语言。
 
 说明:
   在解压之前只读检查 ZIP / TAR 压缩包，永不解压、永不写文件。
@@ -152,37 +224,139 @@ unpackvet — 解压前体检（Archive preflight）
 选项:
   --json          输出 JSON（给脚本/agent 用）
   --max-ratio N   解压膨胀比上限，超过视为疑似解压炸弹（默认 100）
+  --lang zh|en    界面语言（默认跟随 locale）
+
+严重程度: 严重 critical > 高 high > 警告 warn > 提示 info。
+结论: 通过（ok）/ 警告（warn）/ 未通过（block）。ok 不等于安全。
 
 退出码:
-  0  没有危险项（可以有提醒）
-  1  有危险/严重危险项，建议不要解压
+  0  通过或只有警告（没有高/严重项）
+  1  未通过：有高/严重项，建议不要解压
   2  用法错误、文件无法解析或格式不支持
 
 不支持: RAR、7z、.tar.gz 等压缩 tar（会明确报 UNSUPPORTED_FORMAT，不假装支持）
+";
+
+const HELP_EN: &str = "\
+unpackvet — vet an archive before you extract it (archive preflight)
+
+USAGE:
+  unpackvet check <file> [--json] [--max-ratio N] [--lang zh|en]
+  unpackvet --help [--lang zh|en]
+  unpackvet --version
+
+LANGUAGE:
+  --lang zh|en wins (any position, including --help and errors);
+  without it the locale decides (LC_ALL > LC_MESSAGES > LANG, first
+  non-empty value; containing zh means Chinese, otherwise English).
+  JSON field names always stay English; values follow the language.
+
+ABOUT:
+  Read-only check of ZIP / TAR archives before extraction. Never
+  extracts, never writes files. Checks: path traversal, absolute
+  paths, symlinks/hardlinks, decompression-bomb ratios, nested
+  archives, double-extension disguises, bidirectional-text spoofing,
+  control characters, case collisions, Windows reserved names and
+  over-long paths, duplicate entries, encrypted entries, and legacy
+  (GBK) Chinese filename mojibake with a decoded preview.
+
+OPTIONS:
+  --json          Emit JSON (for scripts/agents)
+  --max-ratio N   Decompression-ratio ceiling; above it an entry or
+                  archive looks like a decompression bomb (default 100)
+  --lang zh|en    Interface language (default: follow the locale)
+
+SEVERITY: critical > high > warn > info.
+Verdict: ok (pass) / warn / block. ok does not mean safe.
+
+EXIT CODES:
+  0  Pass, or warnings only (no high/critical findings)
+  1  Blocked: high/critical findings present; do not extract
+  2  Usage error, unparseable file, or unsupported format
+
+Not supported: RAR, 7z, compressed tar such as .tar.gz (reported
+explicitly as UNSUPPORTED_FORMAT, never pretended checked).
 ";
 
 struct Opts {
     file: String,
     json: bool,
     max_ratio: f64,
+    lang: Lang,
 }
 
 enum Cli {
     Run(Opts),
-    Help,
+    Help(Lang),
     Version,
-    Error(String),
+    Error(String, Lang),
+}
+
+/// Extract explicit `--lang` (any position, last one wins) so help,
+/// errors and reports all agree. Returns the language plus the
+/// remaining arguments with `--lang` tokens removed.
+/// `Err(lang)` = malformed `--lang`; the error is reported in the
+/// locale language.
+fn extract_lang(args: &[String]) -> Result<(Lang, Vec<String>), Lang> {
+    let mut found: Option<Lang> = None;
+    let mut rest: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--lang" {
+            i += 1;
+            match args.get(i).and_then(|v| Lang::parse(v)) {
+                Some(l) => found = Some(l),
+                None => return Err(Lang::from_env()),
+            }
+        } else if let Some(v) = a.strip_prefix("--lang=") {
+            match Lang::parse(v) {
+                Some(l) => found = Some(l),
+                None => return Err(Lang::from_env()),
+            }
+        } else {
+            rest.push(a.clone());
+        }
+        i += 1;
+    }
+    Ok((found.unwrap_or_else(Lang::from_env), rest))
 }
 
 fn parse_cli(args: &[String]) -> Cli {
+    let (lang, args) = match extract_lang(args) {
+        Ok(v) => v,
+        Err(lang) => {
+            return Cli::Error(
+                pick(lang, "--lang 只接受 zh 或 en", "--lang expects zh or en").into(),
+                lang,
+            )
+        }
+    };
     if args.is_empty() {
-        return Cli::Error("缺少命令。试试 unpackvet --help".into());
+        return Cli::Error(
+            pick(
+                lang,
+                "缺少命令。试试 unpackvet --help",
+                "missing command. Try unpackvet --help",
+            )
+            .into(),
+            lang,
+        );
     }
     match args[0].as_str() {
-        "--help" | "-h" | "help" => return Cli::Help,
+        "--help" | "-h" | "help" => return Cli::Help(lang),
         "--version" | "-V" | "version" => return Cli::Version,
         "check" => {}
-        other => return Cli::Error(format!("不认识的命令「{other}」。试试 unpackvet --help")),
+        other => {
+            return Cli::Error(
+                if lang.is_zh() {
+                    format!("不认识的命令「{other}」。试试 unpackvet --help")
+                } else {
+                    format!("unknown command \"{other}\". Try unpackvet --help")
+                },
+                lang,
+            )
+        }
     }
     let mut file: Option<String> = None;
     let mut json = false;
@@ -191,30 +365,66 @@ fn parse_cli(args: &[String]) -> Cli {
     while i < args.len() {
         match args[i].as_str() {
             "--json" => json = true,
-            "--help" | "-h" => return Cli::Help,
+            "--help" | "-h" => return Cli::Help(lang),
             "--max-ratio" => {
                 i += 1;
                 let Some(v) = args.get(i) else {
-                    return Cli::Error("--max-ratio 后面需要一个数字，例如 --max-ratio 100".into());
+                    return Cli::Error(
+                        pick(
+                            lang,
+                            "--max-ratio 后面需要一个数字，例如 --max-ratio 100",
+                            "--max-ratio needs a number, e.g. --max-ratio 100",
+                        )
+                        .into(),
+                        lang,
+                    );
                 };
                 match v.parse::<f64>() {
                     Ok(n) if n > 0.0 && n.is_finite() => max_ratio = n,
-                    _ => return Cli::Error(format!("--max-ratio 的值「{v}」不是正数")),
+                    _ => {
+                        return Cli::Error(
+                            if lang.is_zh() {
+                                format!("--max-ratio 的值「{v}」不是正数")
+                            } else {
+                                format!("--max-ratio value \"{v}\" is not a positive number")
+                            },
+                            lang,
+                        )
+                    }
                 }
             }
             s if s.starts_with("--max-ratio=") => {
                 let v = &s["--max-ratio=".len()..];
                 match v.parse::<f64>() {
                     Ok(n) if n > 0.0 && n.is_finite() => max_ratio = n,
-                    _ => return Cli::Error(format!("--max-ratio 的值「{v}」不是正数")),
+                    _ => {
+                        return Cli::Error(
+                            if lang.is_zh() {
+                                format!("--max-ratio 的值「{v}」不是正数")
+                            } else {
+                                format!("--max-ratio value \"{v}\" is not a positive number")
+                            },
+                            lang,
+                        )
+                    }
                 }
             }
             s if s.starts_with('-') && s.len() > 1 => {
-                return Cli::Error(format!("不认识的选项「{s}」。试试 unpackvet --help"));
+                return Cli::Error(
+                    if lang.is_zh() {
+                        format!("不认识的选项「{s}」。试试 unpackvet --help")
+                    } else {
+                        format!("unknown option \"{s}\". Try unpackvet --help")
+                    },
+                    lang,
+                );
             }
             s => {
                 if file.is_some() {
-                    return Cli::Error("一次只能检查一个文件".into());
+                    return Cli::Error(
+                        pick(lang, "一次只能检查一个文件", "only one file at a time").into(),
+                        lang,
+                    );
                 }
                 file = Some(s.to_string());
             }
@@ -226,24 +436,33 @@ fn parse_cli(args: &[String]) -> Cli {
             file,
             json,
             max_ratio,
+            lang,
         }),
-        None => Cli::Error("缺少要检查的文件，例如 unpackvet check 下载的包.zip".into()),
+        None => Cli::Error(
+            pick(
+                lang,
+                "缺少要检查的文件，例如 unpackvet check 下载的包.zip",
+                "missing file to check, e.g. unpackvet check download.zip",
+            )
+            .into(),
+            lang,
+        ),
     }
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match parse_cli(&args) {
-        Cli::Help => {
-            print!("{HELP}");
+        Cli::Help(lang) => {
+            print!("{}", pick(lang, HELP_ZH, HELP_EN));
             ExitCode::from(0)
         }
         Cli::Version => {
             println!("unpackvet {VERSION}");
             ExitCode::from(0)
         }
-        Cli::Error(msg) => {
-            eprintln!("用法错误: {msg}");
+        Cli::Error(msg, lang) => {
+            eprintln!("{}: {msg}", pick(lang, "用法错误", "usage error"));
             ExitCode::from(2)
         }
         Cli::Run(opts) => ExitCode::from(run(&opts)),
@@ -252,36 +471,72 @@ fn main() -> ExitCode {
 
 fn run(opts: &Opts) -> u8 {
     let path = Path::new(&opts.file);
+    let lang = opts.lang;
     let meta = match fs::metadata(path) {
         Ok(m) => m,
-        Err(e) => return parse_error(opts, &format!("打不开这个文件: {e}")),
+        Err(e) => {
+            return parse_error(
+                opts,
+                &if lang.is_zh() {
+                    format!("打不开这个文件: {e}")
+                } else {
+                    format!("cannot open this file: {e}")
+                },
+            )
+        }
     };
     if !meta.is_file() {
-        return parse_error(opts, "这不是一个普通文件");
+        return parse_error(
+            opts,
+            pick(lang, "这不是一个普通文件", "this is not a regular file"),
+        );
     }
     if meta.len() > MAX_FILE_BYTES {
         return parse_error(
             opts,
-            &format!(
-                "文件太大（{}），unpackvet 只检查 2 GiB 以内的包",
-                human_size(meta.len())
-            ),
+            &if lang.is_zh() {
+                format!(
+                    "文件太大（{}），unpackvet 只检查 2 GiB 以内的包",
+                    human_size(meta.len())
+                )
+            } else {
+                format!(
+                    "file too large ({}); unpackvet only checks archives up to 2 GiB",
+                    human_size(meta.len())
+                )
+            },
         );
     }
     let data = match fs::read(path) {
         Ok(d) => d,
-        Err(e) => return parse_error(opts, &format!("读不了这个文件: {e}")),
+        Err(e) => {
+            return parse_error(
+                opts,
+                &if lang.is_zh() {
+                    format!("读不了这个文件: {e}")
+                } else {
+                    format!("cannot read this file: {e}")
+                },
+            )
+        }
     };
     if data.is_empty() {
-        return parse_error(opts, "文件是空的（0 字节），不是压缩包");
+        return parse_error(
+            opts,
+            pick(
+                lang,
+                "文件是空的（0 字节），不是压缩包",
+                "the file is empty (0 bytes), not an archive",
+            ),
+        );
     }
 
-    match inspect(&opts.file, &data, opts.max_ratio) {
+    match inspect(&opts.file, &data, opts.max_ratio, lang) {
         Ok(report) => {
             if opts.json {
                 println!("{}", report_json(&report));
             } else {
-                print!("{}", report_human(&report));
+                print!("{}", report_human(&report, lang));
             }
             report.exit_code()
         }
@@ -307,8 +562,15 @@ fn parse_error(opts: &Opts, msg: &str) -> u8 {
         s.push_str(&format!(",\"error\":{}}}", json_str(msg)));
         println!("{s}");
     } else {
-        eprintln!("没法检查: {msg}");
-        eprintln!("（unpackvet 只支持 ZIP 和未压缩的 TAR；RAR/7z/.tar.gz 会明确报不支持）");
+        eprintln!("{}: {msg}", pick(opts.lang, "没法检查", "cannot check"));
+        eprintln!(
+            "{}",
+            pick(
+                opts.lang,
+                "（unpackvet 只支持 ZIP 和未压缩的 TAR；RAR/7z/.tar.gz 会明确报不支持）",
+                "(unpackvet supports ZIP and uncompressed TAR only; RAR/7z/.tar.gz are reported as unsupported)"
+            )
+        );
     }
     2
 }
@@ -317,8 +579,8 @@ fn parse_error(opts: &Opts, msg: &str) -> u8 {
 // 格式识别
 // ---------------------------------------------------------------------------
 
-fn inspect(file: &str, data: &[u8], max_ratio: f64) -> Result<Report, String> {
-    if let Some(kind) = unsupported_kind(data, file) {
+fn inspect(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<Report, String> {
+    if let Some((kind_zh, kind_en)) = unsupported_kind(data, file) {
         return Ok(Report {
             file: file.to_string(),
             format: "unsupported",
@@ -329,48 +591,73 @@ fn inspect(file: &str, data: &[u8], max_ratio: f64) -> Result<Report, String> {
                 Severity::High,
                 "UNSUPPORTED_FORMAT",
                 "",
-                format!("这是 {kind}，unpackvet 不支持这种格式，没法在解压前替你体检"),
-                "换一个能体检的工具先看一眼里面的文件清单，或者让发送方改发 ZIP",
+                if lang.is_zh() {
+                    format!("这是 {kind_zh}，unpackvet 不支持这种格式，没法在解压前替你体检")
+                } else {
+                    format!(
+                        "this is {kind_en}; unpackvet does not support this format and cannot vet it before extraction"
+                    )
+                },
+                pick(
+                    lang,
+                    "换一个能体检的工具先看一眼里面的文件清单，或者让发送方改发 ZIP",
+                    "use a tool that can list its contents first, or ask the sender for a ZIP instead",
+                ),
             )],
             exit_override: Some(2),
         });
     }
     if is_zip(data) {
-        let entries = parse_zip(data)?;
-        return Ok(build_report(file, "zip", entries, None, max_ratio));
+        let entries = parse_zip(data, lang)?;
+        return Ok(build_report(file, "zip", entries, None, max_ratio, lang));
     }
     if is_tar(data) {
-        let entries = parse_tar(data)?;
+        let entries = parse_tar(data, lang)?;
         return Ok(build_report(
             file,
             "tar",
             entries,
             Some(data.len() as u64),
             max_ratio,
+            lang,
         ));
     }
-    Err("认不出这是什么格式（文件头既不像 ZIP 也不像 TAR），可能已损坏或根本不是压缩包".into())
+    Err(pick(
+        lang,
+        "认不出这是什么格式（文件头既不像 ZIP 也不像 TAR），可能已损坏或根本不是压缩包",
+        "unrecognised format (the header looks like neither ZIP nor TAR); the file may be corrupt or not an archive at all",
+    )
+    .into())
 }
 
-fn unsupported_kind(data: &[u8], file: &str) -> Option<&'static str> {
+fn unsupported_kind(data: &[u8], file: &str) -> Option<(&'static str, &'static str)> {
     let starts = |magic: &[u8]| data.len() >= magic.len() && &data[..magic.len()] == magic;
     if starts(&[0x1f, 0x8b]) {
-        return Some("gzip 压缩文件（.gz / .tar.gz）");
+        return Some((
+            "gzip 压缩文件（.gz / .tar.gz）",
+            "a gzip file (.gz / .tar.gz)",
+        ));
     }
     if starts(b"BZh") {
-        return Some("bzip2 压缩文件（.bz2 / .tar.bz2）");
+        return Some((
+            "bzip2 压缩文件（.bz2 / .tar.bz2）",
+            "a bzip2 file (.bz2 / .tar.bz2)",
+        ));
     }
     if starts(&[0xfd, b'7', b'z', b'X', b'Z', 0x00]) {
-        return Some("xz 压缩文件（.xz / .tar.xz）");
+        return Some(("xz 压缩文件（.xz / .tar.xz）", "an xz file (.xz / .tar.xz)"));
     }
     if starts(&[0x28, 0xb5, 0x2f, 0xfd]) {
-        return Some("zstd 压缩文件（.zst / .tar.zst）");
+        return Some((
+            "zstd 压缩文件（.zst / .tar.zst）",
+            "a zstd file (.zst / .tar.zst)",
+        ));
     }
     if starts(&[0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) {
-        return Some("7z 压缩包");
+        return Some(("7z 压缩包", "a 7z archive"));
     }
     if starts(&[0x52, 0x61, 0x72, 0x21, 0x1a, 0x07]) {
-        return Some("RAR 压缩包");
+        return Some(("RAR 压缩包", "a RAR archive"));
     }
     // 扩展名兜底：文件头被截断时也别假装支持。
     // 但内容明确是 ZIP/TAR 时以内容为准（改名包），故先排除。
@@ -379,14 +666,38 @@ fn unsupported_kind(data: &[u8], file: &str) -> Option<&'static str> {
     }
     let lower = file.to_ascii_lowercase();
     for (ext, kind) in [
-        (".tar.gz", "gzip 压缩的 tar（.tar.gz）"),
-        (".tgz", "gzip 压缩的 tar（.tgz）"),
-        (".tar.bz2", "bzip2 压缩的 tar（.tar.bz2）"),
-        (".tar.xz", "xz 压缩的 tar（.tar.xz）"),
-        (".tar.zst", "zstd 压缩的 tar（.tar.zst）"),
-        (".7z", "7z 压缩包"),
-        (".rar", "RAR 压缩包"),
-        (".gz", "gzip 压缩文件（.gz）"),
+        (
+            ".tar.gz",
+            (
+                "gzip 压缩的 tar（.tar.gz）",
+                "a gzip-compressed tar (.tar.gz)",
+            ),
+        ),
+        (
+            ".tgz",
+            ("gzip 压缩的 tar（.tgz）", "a gzip-compressed tar (.tgz)"),
+        ),
+        (
+            ".tar.bz2",
+            (
+                "bzip2 压缩的 tar（.tar.bz2）",
+                "a bzip2-compressed tar (.tar.bz2)",
+            ),
+        ),
+        (
+            ".tar.xz",
+            ("xz 压缩的 tar（.tar.xz）", "an xz-compressed tar (.tar.xz)"),
+        ),
+        (
+            ".tar.zst",
+            (
+                "zstd 压缩的 tar（.tar.zst）",
+                "a zstd-compressed tar (.tar.zst)",
+            ),
+        ),
+        (".7z", ("7z 压缩包", "a 7z archive")),
+        (".rar", ("RAR 压缩包", "a RAR archive")),
+        (".gz", ("gzip 压缩文件（.gz）", "a gzip file (.gz)")),
     ] {
         if lower.ends_with(ext) {
             return Some(kind);
@@ -434,7 +745,7 @@ fn u64le(d: &[u8], off: usize) -> Option<u64> {
 // ZIP：解析中央目录（含 ZIP64 EOCD 基本支持）
 // ---------------------------------------------------------------------------
 
-fn parse_zip(data: &[u8]) -> Result<Vec<Entry>, String> {
+fn parse_zip(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
     // 找 EOCD：从文件尾向前扫（注释最长 65535 字节）。
     let scan = data.len().min(65_557);
     let start = data.len() - scan;
@@ -457,11 +768,23 @@ fn parse_zip(data: &[u8]) -> Result<Vec<Entry>, String> {
         }
         i -= 1;
     }
-    let eocd = eocd.ok_or("ZIP 文件尾找不到中央目录结束标记（EOCD），文件可能已损坏或被截断")?;
+    let eocd = eocd.ok_or_else(|| {
+        pick(
+            lang,
+            "ZIP 文件尾找不到中央目录结束标记（EOCD），文件可能已损坏或被截断",
+            "no end-of-central-directory marker (EOCD) at the end of the ZIP; the file may be corrupt or truncated",
+        )
+        .to_string()
+    })?;
 
     let disk = u16le(data, eocd + 4).unwrap_or(0);
     if disk != 0 {
-        return Err("这是分卷 ZIP 的一部分，unpackvet 不支持分卷包".into());
+        return Err(pick(
+            lang,
+            "这是分卷 ZIP 的一部分，unpackvet 不支持分卷包",
+            "this is part of a split (multi-disk) ZIP; unpackvet does not support split archives",
+        )
+        .into());
     }
     let mut total_entries = u16le(data, eocd + 10).unwrap_or(0) as u64;
     let mut cd_size = u32le(data, eocd + 12).unwrap_or(0) as u64;
@@ -469,33 +792,66 @@ fn parse_zip(data: &[u8]) -> Result<Vec<Entry>, String> {
 
     // ZIP64：任一字段是哨兵值时，去读 ZIP64 EOCD。
     if total_entries == 0xFFFF || cd_size == 0xFFFF_FFFF || cd_offset == 0xFFFF_FFFF {
-        let (n, size, off) = parse_zip64_eocd(data, eocd)?;
+        let (n, size, off) = parse_zip64_eocd(data, eocd, lang)?;
         total_entries = n;
         cd_size = size;
         cd_offset = off;
     }
     if total_entries > MAX_ENTRIES {
-        return Err(format!(
-            "ZIP 声称有 {total_entries} 个条目，超过安全上限 {MAX_ENTRIES}，拒绝解析"
-        ));
+        return Err(if lang.is_zh() {
+            format!("ZIP 声称有 {total_entries} 个条目，超过安全上限 {MAX_ENTRIES}，拒绝解析")
+        } else {
+            format!(
+                "ZIP claims {total_entries} entries, over the safety limit of {MAX_ENTRIES}; refusing to parse"
+            )
+        });
     }
-    let cd_start =
-        usize::try_from(cd_offset).map_err(|_| "ZIP 中央目录偏移超出可寻址范围".to_string())?;
+    let cd_start = usize::try_from(cd_offset).map_err(|_| {
+        pick(
+            lang,
+            "ZIP 中央目录偏移超出可寻址范围",
+            "ZIP central-directory offset is out of addressable range",
+        )
+        .to_string()
+    })?;
     let cd_end = cd_start
-        .checked_add(usize::try_from(cd_size).map_err(|_| "ZIP 中央目录大小异常".to_string())?)
-        .ok_or("ZIP 中央目录范围溢出")?;
+        .checked_add(usize::try_from(cd_size).map_err(|_| {
+            pick(
+                lang,
+                "ZIP 中央目录大小异常",
+                "ZIP central-directory size is invalid",
+            )
+            .to_string()
+        })?)
+        .ok_or_else(|| {
+            pick(
+                lang,
+                "ZIP 中央目录范围溢出",
+                "ZIP central-directory range overflows",
+            )
+            .to_string()
+        })?;
     if cd_end > data.len() {
-        return Err("ZIP 中央目录超出了文件范围，文件可能已损坏或被截断".into());
+        return Err(pick(
+            lang,
+            "ZIP 中央目录超出了文件范围，文件可能已损坏或被截断",
+            "ZIP central directory extends past the end of the file; the file may be corrupt or truncated",
+        )
+        .into());
     }
 
     let mut entries = Vec::with_capacity((total_entries as usize).min(65_536));
     let mut pos = cd_start;
     for idx in 0..total_entries {
         if pos + 46 > cd_end || &data[pos..pos + 4] != b"PK\x01\x02" {
-            return Err(format!(
-                "ZIP 中央目录第 {} 条损坏（签名不对或被截断）",
-                idx + 1
-            ));
+            return Err(if lang.is_zh() {
+                format!("ZIP 中央目录第 {} 条损坏（签名不对或被截断）", idx + 1)
+            } else {
+                format!(
+                    "ZIP central-directory entry {} is corrupt (bad signature or truncated)",
+                    idx + 1
+                )
+            });
         }
         let flags = u16le(data, pos + 8).unwrap_or(0);
         let mut compressed = u32le(data, pos + 20).unwrap_or(0) as u64;
@@ -510,17 +866,43 @@ fn parse_zip(data: &[u8]) -> Result<Vec<Entry>, String> {
         let name_end = name_start
             .checked_add(name_len)
             .filter(|&e| e <= cd_end)
-            .ok_or("ZIP 条目文件名超出了中央目录范围")?;
+            .ok_or_else(|| {
+                pick(
+                    lang,
+                    "ZIP 条目文件名超出了中央目录范围",
+                    "ZIP entry filename extends past the central directory",
+                )
+                .to_string()
+            })?;
         let extra_end = name_end
             .checked_add(extra_len)
             .filter(|&e| e <= cd_end)
-            .ok_or("ZIP 条目附加字段超出了中央目录范围")?;
+            .ok_or_else(|| {
+                pick(
+                    lang,
+                    "ZIP 条目附加字段超出了中央目录范围",
+                    "ZIP entry extra field extends past the central directory",
+                )
+                .to_string()
+            })?;
         let next = extra_end
             .checked_add(comment_len)
             .filter(|&e| e <= cd_end)
-            .ok_or("ZIP 条目注释超出了中央目录范围")?;
+            .ok_or_else(|| {
+                pick(
+                    lang,
+                    "ZIP 条目注释超出了中央目录范围",
+                    "ZIP entry comment extends past the central directory",
+                )
+                .to_string()
+            })?;
         if name_len > MAX_NAME_BYTES {
-            return Err("ZIP 条目文件名过长，拒绝解析".into());
+            return Err(pick(
+                lang,
+                "ZIP 条目文件名过长，拒绝解析",
+                "ZIP entry filename is too long; refusing to parse",
+            )
+            .into());
         }
         let raw_name = data[name_start..name_end].to_vec();
 
@@ -584,19 +966,35 @@ fn parse_zip(data: &[u8]) -> Result<Vec<Entry>, String> {
     Ok(entries)
 }
 
-fn parse_zip64_eocd(data: &[u8], eocd: usize) -> Result<(u64, u64, u64), String> {
+fn parse_zip64_eocd(data: &[u8], eocd: usize, lang: Lang) -> Result<(u64, u64, u64), String> {
     // ZIP64 EOCD locator（20 字节）紧挨在普通 EOCD 之前。
     if eocd < 20 || &data[eocd - 20..eocd - 16] != b"PK\x06\x07" {
-        return Err("ZIP64 包缺少定位器（locator），无法解析".into());
+        return Err(pick(
+            lang,
+            "ZIP64 包缺少定位器（locator），无法解析",
+            "ZIP64 archive is missing its locator; cannot parse",
+        )
+        .into());
     }
-    let rec_offset = u64le(data, eocd - 20 + 8).ok_or("ZIP64 定位器损坏")?;
-    let rec = usize::try_from(rec_offset).map_err(|_| "ZIP64 记录偏移异常".to_string())?;
+    let rec_offset = u64le(data, eocd - 20 + 8)
+        .ok_or_else(|| pick(lang, "ZIP64 定位器损坏", "ZIP64 locator is corrupt"))?;
+    let rec = usize::try_from(rec_offset).map_err(|_| {
+        pick(lang, "ZIP64 记录偏移异常", "ZIP64 record offset is invalid").to_string()
+    })?;
     if rec + 56 > data.len() || &data[rec..rec + 4] != b"PK\x06\x06" {
-        return Err("ZIP64 中央目录结束记录损坏或被截断".into());
+        return Err(pick(
+            lang,
+            "ZIP64 中央目录结束记录损坏或被截断",
+            "ZIP64 end-of-central-directory record is corrupt or truncated",
+        )
+        .into());
     }
-    let entries = u64le(data, rec + 32).ok_or("ZIP64 记录损坏")?;
-    let cd_size = u64le(data, rec + 40).ok_or("ZIP64 记录损坏")?;
-    let cd_offset = u64le(data, rec + 48).ok_or("ZIP64 记录损坏")?;
+    let entries = u64le(data, rec + 32)
+        .ok_or_else(|| pick(lang, "ZIP64 记录损坏", "ZIP64 record is corrupt"))?;
+    let cd_size = u64le(data, rec + 40)
+        .ok_or_else(|| pick(lang, "ZIP64 记录损坏", "ZIP64 record is corrupt"))?;
+    let cd_offset = u64le(data, rec + 48)
+        .ok_or_else(|| pick(lang, "ZIP64 记录损坏", "ZIP64 record is corrupt"))?;
     Ok((entries, cd_size, cd_offset))
 }
 
@@ -630,7 +1028,7 @@ fn tar_field(block: &[u8], off: usize, len: usize) -> &[u8] {
     &s[..end]
 }
 
-fn tar_octal(block: &[u8], off: usize, len: usize) -> Result<u64, String> {
+fn tar_octal(block: &[u8], off: usize, len: usize, lang: Lang) -> Result<u64, String> {
     let field = &block[off..off + len];
     // GNU base-256：首字节高位为 1，其余按大端二进制。
     if field[0] & 0x80 != 0 {
@@ -639,7 +1037,9 @@ fn tar_octal(block: &[u8], off: usize, len: usize) -> Result<u64, String> {
             v = v
                 .checked_mul(256)
                 .and_then(|x| x.checked_add(b as u64))
-                .ok_or("TAR 数值字段溢出")?;
+                .ok_or_else(|| {
+                    pick(lang, "TAR 数值字段溢出", "TAR numeric field overflows").to_string()
+                })?;
         }
         return Ok(v);
     }
@@ -652,14 +1052,20 @@ fn tar_octal(block: &[u8], off: usize, len: usize) -> Result<u64, String> {
     if text.is_empty() {
         return Ok(0);
     }
-    u64::from_str_radix(&text, 8).map_err(|_| format!("TAR 数值字段不是合法八进制: {text:?}"))
+    u64::from_str_radix(&text, 8).map_err(|_| {
+        if lang.is_zh() {
+            format!("TAR 数值字段不是合法八进制: {text:?}")
+        } else {
+            format!("TAR numeric field is not valid octal: {text:?}")
+        }
+    })
 }
 
 fn tar_checksum_ok(block: &[u8]) -> bool {
     if block.len() < 512 {
         return false;
     }
-    let stored = match tar_octal(block, 148, 8) {
+    let stored = match tar_octal(block, 148, 8, Lang::En) {
         Ok(v) => v,
         Err(_) => return false,
     };
@@ -700,7 +1106,7 @@ fn parse_pax(data: &[u8]) -> HashMap<String, String> {
     map
 }
 
-fn parse_tar(data: &[u8]) -> Result<Vec<Entry>, String> {
+fn parse_tar(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
     let mut entries: Vec<Entry> = Vec::new();
     let mut pos = 0usize;
     let mut pending_pax: HashMap<String, String> = HashMap::new();
@@ -720,13 +1126,26 @@ fn parse_tar(data: &[u8]) -> Result<Vec<Entry>, String> {
         }
         zero_blocks = 0;
         if !tar_checksum_ok(block) {
-            return Err(format!(
-                "TAR 第 {} 个头部校验和不对，文件可能已损坏",
-                entries.len() + 1
-            ));
+            return Err(if lang.is_zh() {
+                format!(
+                    "TAR 第 {} 个头部校验和不对，文件可能已损坏",
+                    entries.len() + 1
+                )
+            } else {
+                format!(
+                    "TAR header {} has a bad checksum; the file may be corrupt",
+                    entries.len() + 1
+                )
+            });
         }
         if entries.len() as u64 >= MAX_ENTRIES {
-            return Err(format!("TAR 条目数超过安全上限 {MAX_ENTRIES}，拒绝解析"));
+            return Err(if lang.is_zh() {
+                format!("TAR 条目数超过安全上限 {MAX_ENTRIES}，拒绝解析")
+            } else {
+                format!(
+                    "TAR entry count exceeds the safety limit of {MAX_ENTRIES}; refusing to parse"
+                )
+            });
         }
         let name_raw = tar_field(block, 0, 100);
         let prefix_raw = tar_field(block, 345, 155);
@@ -739,7 +1158,7 @@ fn parse_tar(data: &[u8]) -> Result<Vec<Entry>, String> {
         } else {
             String::from_utf8_lossy(name_raw).into_owned()
         };
-        let size = tar_octal(block, 124, 12)?;
+        let size = tar_octal(block, 124, 12, lang)?;
         let typeflag = block[156];
         let link_raw = tar_field(block, 157, 100);
         let mut link_target = if link_raw.is_empty() {
@@ -752,23 +1171,35 @@ fn parse_tar(data: &[u8]) -> Result<Vec<Entry>, String> {
         let padded = size
             .checked_add(511)
             .map(|v| v / 512 * 512)
-            .ok_or("TAR 条目大小溢出")?;
-        let data_end = (data_start as u64)
-            .checked_add(padded)
-            .ok_or("TAR 条目范围溢出")?;
+            .ok_or_else(|| {
+                pick(lang, "TAR 条目大小溢出", "TAR entry size overflows").to_string()
+            })?;
+        let data_end = (data_start as u64).checked_add(padded).ok_or_else(|| {
+            pick(lang, "TAR 条目范围溢出", "TAR entry range overflows").to_string()
+        })?;
         if data_end > data.len() as u64 {
-            return Err(format!(
-                "TAR 条目「{name}」的数据被截断（声称 {size} 字节，文件不够长）"
-            ));
+            return Err(if lang.is_zh() {
+                format!("TAR 条目「{name}」的数据被截断（声称 {size} 字节，文件不够长）")
+            } else {
+                format!(
+                    "TAR entry \"{name}\" data is truncated (claims {size} bytes, file is too short)"
+                )
+            });
         }
-        let body_len = usize::try_from(size).map_err(|_| "TAR 条目大小异常".to_string())?;
+        let body_len = usize::try_from(size)
+            .map_err(|_| pick(lang, "TAR 条目大小异常", "TAR entry size is invalid").to_string())?;
         let body = &data[data_start..data_start + body_len];
 
         match typeflag {
             b'x' | b'g' => {
                 // pax 扩展头：path/linkpath/size 覆盖下一个条目（g 为全局，同样收集）。
                 if body_len > MAX_NAME_BYTES * 16 {
-                    return Err("TAR pax 扩展头过大，拒绝解析".into());
+                    return Err(pick(
+                        lang,
+                        "TAR pax 扩展头过大，拒绝解析",
+                        "TAR pax extended header is too large; refusing to parse",
+                    )
+                    .into());
                 }
                 for (k, v) in parse_pax(body) {
                     pending_pax.insert(k, v);
@@ -776,14 +1207,24 @@ fn parse_tar(data: &[u8]) -> Result<Vec<Entry>, String> {
             }
             b'L' => {
                 if body_len > MAX_NAME_BYTES {
-                    return Err("TAR GNU 长文件名过长，拒绝解析".into());
+                    return Err(pick(
+                        lang,
+                        "TAR GNU 长文件名过长，拒绝解析",
+                        "TAR GNU long filename is too long; refusing to parse",
+                    )
+                    .into());
                 }
                 pending_long_name =
                     Some(String::from_utf8_lossy(tar_field(body, 0, body.len())).into_owned());
             }
             b'K' => {
                 if body_len > MAX_NAME_BYTES {
-                    return Err("TAR GNU 长链接目标过长，拒绝解析".into());
+                    return Err(pick(
+                        lang,
+                        "TAR GNU 长链接目标过长，拒绝解析",
+                        "TAR GNU long link target is too long; refusing to parse",
+                    )
+                    .into());
                 }
                 pending_long_link =
                     Some(String::from_utf8_lossy(tar_field(body, 0, body.len())).into_owned());
@@ -806,7 +1247,12 @@ fn parse_tar(data: &[u8]) -> Result<Vec<Entry>, String> {
                     link_target = Some(l);
                 }
                 if name.len() > MAX_NAME_BYTES {
-                    return Err("TAR 条目文件名过长，拒绝解析".into());
+                    return Err(pick(
+                        lang,
+                        "TAR 条目文件名过长，拒绝解析",
+                        "TAR entry filename is too long; refusing to parse",
+                    )
+                    .into());
                 }
                 entries.push(Entry {
                     raw_name: name.as_bytes().to_vec(),
@@ -825,7 +1271,12 @@ fn parse_tar(data: &[u8]) -> Result<Vec<Entry>, String> {
         pos = data_end as usize;
     }
     if entries.is_empty() && zero_blocks == 0 {
-        return Err("TAR 里一个条目都没读到，文件可能已损坏".into());
+        return Err(pick(
+            lang,
+            "TAR 里一个条目都没读到，文件可能已损坏",
+            "no entries could be read from the TAR; the file may be corrupt",
+        )
+        .into());
     }
     Ok(entries)
 }
@@ -906,6 +1357,7 @@ fn build_report(
     entries: Vec<Entry>,
     archive_len: Option<u64>,
     max_ratio: f64,
+    lang: Lang,
 ) -> Report {
     let mut findings: Vec<Finding> = Vec::new();
     let total_uncompressed: u64 = entries.iter().map(|e| e.uncompressed).sum();
@@ -925,8 +1377,16 @@ fn build_report(
                 Severity::Warn,
                 "DUPLICATE_ENTRY",
                 e.name.clone(),
-                "包里有重名的文件，解压时后面的会盖掉前面的",
-                "确认这是不是你想要的；不确定就先别解压，问发送方",
+                pick(
+                    lang,
+                    "包里有重名的文件，解压时后面的会盖掉前面的",
+                    "the archive contains duplicate names; on extraction the later copy overwrites the earlier one",
+                ),
+                pick(
+                    lang,
+                    "确认这是不是你想要的；不确定就先别解压，问发送方",
+                    "confirm this is intended; if unsure, do not extract yet — ask the sender",
+                ),
             ));
         }
         let key = e.name.replace('\\', "/").to_lowercase();
@@ -936,8 +1396,18 @@ fn build_report(
                     Severity::High,
                     "CASE_COLLISION",
                     e.name.clone(),
-                    format!("和包里的「{prev}」只差大小写，在 Windows/macOS 上解压会互相覆盖"),
-                    "先别直接解压；让发送方改名，或在大小写敏感的文件系统里处理",
+                    if lang.is_zh() {
+                        format!("和包里的「{prev}」只差大小写，在 Windows/macOS 上解压会互相覆盖")
+                    } else {
+                        format!(
+                            "differs only by case from \"{prev}\" in the archive; on Windows/macOS they overwrite each other on extraction"
+                        )
+                    },
+                    pick(
+                        lang,
+                        "先别直接解压；让发送方改名，或在大小写敏感的文件系统里处理",
+                        "do not extract directly; ask the sender to rename, or handle it on a case-sensitive filesystem",
+                    ),
                 ));
             }
             _ => {
@@ -954,8 +1424,16 @@ fn build_report(
                 Severity::Critical,
                 "PATH_TRAVERSAL",
                 name.clone(),
-                "文件名里带 ../，解压时可能写到你选的文件夹外面去（Zip-Slip）",
-                "不要解压这个包；来源不可信就直接删掉",
+                pick(
+                    lang,
+                    "文件名里带 ../，解压时可能写到你选的文件夹外面去（Zip-Slip）",
+                    "the entry name contains ../ and may write outside the folder you chose (Zip-Slip)",
+                ),
+                pick(
+                    lang,
+                    "不要解压这个包；来源不可信就直接删掉",
+                    "do not extract this archive; delete it if the source is untrusted",
+                ),
             ));
         }
         if is_absolute_path(name) {
@@ -963,8 +1441,16 @@ fn build_report(
                 Severity::High,
                 "ABSOLUTE_PATH",
                 name.clone(),
-                "这是绝对路径，解压时可能直接写到系统目录里",
-                "不要解压这个包；正规的包只应包含相对路径",
+                pick(
+                    lang,
+                    "这是绝对路径，解压时可能直接写到系统目录里",
+                    "this is an absolute path and may write straight into system directories on extraction",
+                ),
+                pick(
+                    lang,
+                    "不要解压这个包；正规的包只应包含相对路径",
+                    "do not extract this archive; a legitimate archive contains relative paths only",
+                ),
             ));
         }
         // 双向文本控制符伪装（RTLO 等）：U+202E 能把 "photo\u{202e}gpj.exe"
@@ -979,8 +1465,16 @@ fn build_report(
                 Severity::High,
                 "BIDI_SPOOF",
                 name.clone(),
-                "文件名含双向文本控制符（如 U+202E），显示出来的名字和扩展名可能是假的，真实类型被藏起来了",
-                "不要按显示的名字判断类型；来源不可信就不要解压、不要打开",
+                pick(
+                    lang,
+                    "文件名含双向文本控制符（如 U+202E），显示出来的名字和扩展名可能是假的，真实类型被藏起来了",
+                    "the entry name contains bidirectional-text controls (e.g. U+202E); the displayed name and extension may be fake, hiding the real type",
+                ),
+                pick(
+                    lang,
+                    "不要按显示的名字判断类型；来源不可信就不要解压、不要打开",
+                    "do not judge the type by the displayed name; if the source is untrusted, do not extract or open it",
+                ),
             ));
         }
         // 控制字符（ESC 等）：解压后文件名本身非法/怪异，且在终端里列出
@@ -990,20 +1484,46 @@ fn build_report(
                 Severity::High,
                 "CONTROL_CHARS",
                 name.clone(),
-                "文件名含控制字符（如 ESC 转义），在终端里显示时可能伪造输出，解压后也是非法/怪异名字",
-                "不要解压这个包；正规的包不会在文件名里放控制字符",
+                pick(
+                    lang,
+                    "文件名含控制字符（如 ESC 转义），在终端里显示时可能伪造输出，解压后也是非法/怪异名字",
+                    "the entry name contains control characters (e.g. ESC escapes); listing it in a terminal may forge output, and the extracted name would be illegal/odd",
+                ),
+                pick(
+                    lang,
+                    "不要解压这个包；正规的包不会在文件名里放控制字符",
+                    "do not extract this archive; legitimate archives do not put control characters in entry names",
+                ),
             ));
         }
         if e.is_symlink {
             let (sev, msg) = match &e.link_target {
                 Some(t) if is_absolute_path(t) || has_traversal(t) => (
                     Severity::High,
-                    format!("符号链接指向包外的位置「{t}」，后续文件可能顺着它写出去"),
+                    if lang.is_zh() {
+                        format!("符号链接指向包外的位置「{t}」，后续文件可能顺着它写出去")
+                    } else {
+                        format!(
+                            "symlink points outside the archive to \"{t}\"; later entries may write through it"
+                        )
+                    },
                 ),
-                Some(t) => (Severity::Warn, format!("这是一个符号链接，指向「{t}」")),
+                Some(t) => (
+                    Severity::Warn,
+                    if lang.is_zh() {
+                        format!("这是一个符号链接，指向「{t}」")
+                    } else {
+                        format!("this is a symlink pointing to \"{t}\"")
+                    },
+                ),
                 None => (
                     Severity::Warn,
-                    "这是一个符号链接（目标在数据区，体检不解压所以看不到指向哪）".into(),
+                    pick(
+                        lang,
+                        "这是一个符号链接（目标在数据区，体检不解压所以看不到指向哪）",
+                        "this is a symlink (its target lives in the data region, which this read-only check does not read)",
+                    )
+                    .into(),
                 ),
             };
             findings.push(Finding::new(
@@ -1011,24 +1531,48 @@ fn build_report(
                 "SYMLINK",
                 name.clone(),
                 msg,
-                "不确定来源时，用不支持链接或会拦截链接的解压工具",
+                pick(
+                    lang,
+                    "不确定来源时，用不支持链接或会拦截链接的解压工具",
+                    "if the source is uncertain, use an extractor that does not restore links or that blocks them",
+                ),
             ));
         }
         if e.is_hardlink {
             let (sev, msg) = match &e.link_target {
                 Some(t) if is_absolute_path(t) || has_traversal(t) => (
                     Severity::High,
-                    format!("硬链接指向包外的位置「{t}」，可能读到/覆盖系统文件"),
+                    if lang.is_zh() {
+                        format!("硬链接指向包外的位置「{t}」，可能读到/覆盖系统文件")
+                    } else {
+                        format!(
+                            "hardlink points outside the archive to \"{t}\" and may read or overwrite system files"
+                        )
+                    },
                 ),
-                Some(t) => (Severity::Warn, format!("这是一个硬链接，指向「{t}」")),
-                None => (Severity::Warn, "这是一个硬链接".into()),
+                Some(t) => (
+                    Severity::Warn,
+                    if lang.is_zh() {
+                        format!("这是一个硬链接，指向「{t}」")
+                    } else {
+                        format!("this is a hardlink pointing to \"{t}\"")
+                    },
+                ),
+                None => (
+                    Severity::Warn,
+                    pick(lang, "这是一个硬链接", "this is a hardlink").into(),
+                ),
             };
             findings.push(Finding::new(
                 sev,
                 "HARDLINK",
                 name.clone(),
                 msg,
-                "不确定来源时不要解压，或用会拦截链接的工具",
+                pick(
+                    lang,
+                    "不确定来源时不要解压，或用会拦截链接的工具",
+                    "if the source is uncertain, do not extract, or use a tool that blocks links",
+                ),
             ));
         }
         if e.encrypted {
@@ -1036,8 +1580,16 @@ fn build_report(
                 Severity::High,
                 "ENCRYPTED",
                 name.clone(),
-                "这个文件被加密了，解压前没法检查它的内容是否安全",
-                "确认密码和来源都可信再解压；杀毒软件也扫不了加密内容",
+                pick(
+                    lang,
+                    "这个文件被加密了，解压前没法检查它的内容是否安全",
+                    "this entry is encrypted, so its contents cannot be checked before extraction",
+                ),
+                pick(
+                    lang,
+                    "确认密码和来源都可信再解压；杀毒软件也扫不了加密内容",
+                    "only extract if both the password and the source are trusted; antivirus cannot scan encrypted contents either",
+                ),
             ));
         }
 
@@ -1049,8 +1601,16 @@ fn build_report(
                     Severity::Warn,
                     "ENCODING_LEGACY",
                     name.clone(),
-                    "文件名没标 UTF-8 编码，可能是老式 GBK 中文编码，解压后容易变乱码",
-                    "解压时在工具里把文件名编码选成 GBK/中文，或让发送方用 UTF-8 重新打包",
+                    pick(
+                        lang,
+                        "文件名没标 UTF-8 编码，可能是老式 GBK 中文编码，解压后容易变乱码",
+                        "the filename has no UTF-8 flag and is probably legacy GBK Chinese encoding; it may turn into mojibake on extraction",
+                    ),
+                    pick(
+                        lang,
+                        "解压时在工具里把文件名编码选成 GBK/中文，或让发送方用 UTF-8 重新打包",
+                        "set the filename encoding to GBK/Chinese in your extractor, or ask the sender to repack with UTF-8 names",
+                    ),
                 );
                 f.preview = Some(name.clone());
                 findings.push(f);
@@ -1068,20 +1628,40 @@ fn build_report(
                             Severity::High,
                             "DOUBLE_EXTENSION",
                             name.clone(),
-                            format!(
-                                "双扩展名伪装：看起来像 .{} 文件，其实是可执行的 .{} 程序",
-                                exts[exts.len() - 2],
-                                last
+                            if lang.is_zh() {
+                                format!(
+                                    "双扩展名伪装：看起来像 .{} 文件，其实是可执行的 .{} 程序",
+                                    exts[exts.len() - 2],
+                                    last
+                                )
+                            } else {
+                                format!(
+                                    "double-extension disguise: looks like a .{} file but is really an executable .{} program",
+                                    exts[exts.len() - 2],
+                                    last
+                                )
+                            },
+                            pick(
+                                lang,
+                                "不要双击打开；这多半是伪装成文档/图片的病毒",
+                                "do not double-click it; this is most likely malware disguised as a document or image",
                             ),
-                            "不要双击打开；这多半是伪装成文档/图片的病毒",
                         ));
                     } else {
                         findings.push(Finding::new(
                             Severity::Warn,
                             "EXECUTABLE",
                             name.clone(),
-                            format!("这是可执行程序（.{last}），双击就会运行"),
-                            "确认来源可信再运行；不认识的程序不要打开",
+                            if lang.is_zh() {
+                                format!("这是可执行程序（.{last}），双击就会运行")
+                            } else {
+                                format!("this is an executable program (.{last}); double-clicking runs it")
+                            },
+                            pick(
+                                lang,
+                                "确认来源可信再运行；不认识的程序不要打开",
+                                "only run it if the source is trusted; do not open programs you do not recognise",
+                            ),
                         ));
                     }
                 } else if ARCHIVE_EXTS.contains(&last.as_str()) {
@@ -1089,8 +1669,16 @@ fn build_report(
                         Severity::Warn,
                         "NESTED_ARCHIVE",
                         name.clone(),
-                        "包里还套着一个压缩包，里面的内容这次没检查到",
-                        "解压后对里面的包再跑一次 unpackvet check",
+                        pick(
+                            lang,
+                            "包里还套着一个压缩包，里面的内容这次没检查到",
+                            "the archive contains another archive whose contents were not checked this time",
+                        ),
+                        pick(
+                            lang,
+                            "解压后对里面的包再跑一次 unpackvet check",
+                            "after extracting, run unpackvet check on the inner archive too",
+                        ),
                     ));
                 }
             }
@@ -1107,8 +1695,18 @@ fn build_report(
                     Severity::Warn,
                     "WINDOWS_RESERVED",
                     name.clone(),
-                    format!("「{comp}」是 Windows 保留名，在 Windows 上解压会失败或出怪事"),
-                    "让发送方改名；或只在 Linux/macOS 上解压",
+                    if lang.is_zh() {
+                        format!("「{comp}」是 Windows 保留名，在 Windows 上解压会失败或出怪事")
+                    } else {
+                        format!(
+                            "\"{comp}\" is a Windows reserved name; extracting on Windows will fail or behave oddly"
+                        )
+                    },
+                    pick(
+                        lang,
+                        "让发送方改名；或只在 Linux/macOS 上解压",
+                        "ask the sender to rename it, or extract only on Linux/macOS",
+                    ),
                 ));
                 break;
             }
@@ -1117,8 +1715,18 @@ fn build_report(
                     Severity::Warn,
                     "WINDOWS_RESERVED",
                     name.clone(),
-                    format!("「{comp}」以点或空格结尾，Windows 会悄悄改掉它，可能造成覆盖"),
-                    "让发送方改名后再发",
+                    if lang.is_zh() {
+                        format!("「{comp}」以点或空格结尾，Windows 会悄悄改掉它，可能造成覆盖")
+                    } else {
+                        format!(
+                            "\"{comp}\" ends with a dot or space, which Windows silently strips; that can cause overwrites"
+                        )
+                    },
+                    pick(
+                        lang,
+                        "让发送方改名后再发",
+                        "ask the sender to rename it and resend",
+                    ),
                 ));
                 break;
             }
@@ -1127,8 +1735,16 @@ fn build_report(
                     Severity::Warn,
                     "WINDOWS_RESERVED",
                     name.clone(),
-                    format!("「{comp}」含 Windows 不允许的字符（< > : \" | ? *）"),
-                    "在 Windows 上解压前先改名",
+                    if lang.is_zh() {
+                        format!("「{comp}」含 Windows 不允许的字符（< > : \" | ? *）")
+                    } else {
+                        format!("\"{comp}\" contains characters Windows forbids (< > : \" | ? *)")
+                    },
+                    pick(
+                        lang,
+                        "在 Windows 上解压前先改名",
+                        "rename it before extracting on Windows",
+                    ),
                 ));
                 break;
             }
@@ -1147,8 +1763,18 @@ fn build_report(
                 Severity::Warn,
                 "LONG_PATH",
                 name.clone(),
-                format!("路径很长（{char_len} 个字符），在 Windows 上可能解压失败"),
-                "解压到尽量浅的目录（如 C:\\x），或让发送方缩短路径",
+                if lang.is_zh() {
+                    format!("路径很长（{char_len} 个字符），在 Windows 上可能解压失败")
+                } else {
+                    format!(
+                        "the path is very long ({char_len} characters) and may fail to extract on Windows"
+                    )
+                },
+                pick(
+                    lang,
+                    "解压到尽量浅的目录（如 C:\\x），或让发送方缩短路径",
+                    "extract into a shallow directory (e.g. C:\\x), or ask the sender to shorten the path",
+                ),
             ));
         }
 
@@ -1160,12 +1786,24 @@ fn build_report(
                     Severity::High,
                     "BOMB_RATIO",
                     name.clone(),
-                    format!(
-                        "这个文件解压后膨胀约 {ratio:.0} 倍（{} → {}），像解压炸弹",
-                        human_size(e.compressed),
-                        human_size(e.uncompressed)
-                    ),
+                    if lang.is_zh() {
+                        format!(
+                            "这个文件解压后膨胀约 {ratio:.0} 倍（{} → {}），像解压炸弹",
+                            human_size(e.compressed),
+                            human_size(e.uncompressed)
+                        )
+                    } else {
+                        format!(
+                            "this entry expands about {ratio:.0}x on extraction ({} -> {}), like a decompression bomb",
+                            human_size(e.compressed),
+                            human_size(e.uncompressed)
+                        )
+                    },
+                    pick(
+                    lang,
                     "不要解压；确认来源和磁盘空间都万无一失再说",
+                    "do not extract; only reconsider once the source and free disk space are beyond doubt",
+                ),
                 ));
             }
         }
@@ -1179,12 +1817,24 @@ fn build_report(
                 Severity::High,
                 "BOMB_RATIO",
                 "",
-                format!(
-                    "整个包解压后膨胀约 {ratio:.0} 倍（{} → {}），像解压炸弹",
-                    human_size(total_compressed),
-                    human_size(total_uncompressed)
+                if lang.is_zh() {
+                    format!(
+                        "整个包解压后膨胀约 {ratio:.0} 倍（{} → {}），像解压炸弹",
+                        human_size(total_compressed),
+                        human_size(total_uncompressed)
+                    )
+                } else {
+                    format!(
+                        "the whole archive expands about {ratio:.0}x on extraction ({} -> {}), like a decompression bomb",
+                        human_size(total_compressed),
+                        human_size(total_uncompressed)
+                    )
+                },
+                pick(
+                    lang,
+                    "不要解压；确认来源和磁盘空间都万无一失再说",
+                    "do not extract; only reconsider once the source and free disk space are beyond doubt",
                 ),
-                "不要解压；确认来源和磁盘空间都万无一失再说",
             ));
         }
     }
@@ -1222,52 +1872,98 @@ fn human_size(n: u64) -> String {
     }
 }
 
-fn report_human(r: &Report) -> String {
+fn report_human(r: &Report, lang: Lang) -> String {
     let mut out = String::new();
-    // 大白话结论在前：普通用户看第一行就够。
-    let headline = match r.verdict() {
-        "block" => "结论: 先别解压，这个包有危险项。",
-        "warn" => "结论: 有提醒项，先看下面再决定是否解压。",
-        _ => "结论: 没发现结构问题。这不等于安全——文件内容没有检查，解压前仍请确认来源可信。",
+    // 大白话结论在前：普通用户看第一行就够。/ Plain verdict first.
+    let headline = match (r.verdict(), lang) {
+        ("block", Lang::Zh) => "结论: 未通过（严重）——先别解压，这个包有高/严重项。",
+        ("warn", Lang::Zh) => "结论: 警告——有警告项，先看下面再决定是否解压。",
+        (_, Lang::Zh) => {
+            "结论: 通过体检，没发现结构问题。这不等于安全——文件内容没有检查，解压前仍请确认来源可信。"
+        }
+        ("block", Lang::En) => {
+            "Verdict: BLOCK (critical) — do not extract yet; this archive has high/critical findings."
+        }
+        ("warn", Lang::En) => {
+            "Verdict: WARN — there are warnings; read below before deciding whether to extract."
+        }
+        (_, Lang::En) => {
+            "Verdict: PASS — no structural problems found. That does not mean safe: file contents were not checked, so still confirm the source is trusted before extracting."
+        }
     };
     out.push_str(headline);
     out.push('\n');
-    let format_zh = match r.format {
+    let format_label = match r.format {
         "zip" => "ZIP",
         "tar" => "TAR",
-        "unsupported" => "不支持的格式",
-        _ => "未知格式",
+        "unsupported" => pick(lang, "不支持的格式", "unsupported format"),
+        _ => pick(lang, "未知格式", "unknown format"),
     };
-    out.push_str(&format!("文件: {}（{}）\n", r.file, format_zh));
-    if r.format != "unsupported" {
-        out.push_str(&format!(
-            "里面有 {} 个条目，压缩后 {}，解压后约 {}。\n",
-            r.entries,
-            human_size(r.total_compressed),
-            human_size(r.total_uncompressed)
-        ));
+    if lang.is_zh() {
+        out.push_str(&format!("文件: {}（{}）\n", r.file, format_label));
+        if r.format != "unsupported" {
+            out.push_str(&format!(
+                "里面有 {} 个条目，压缩后 {}，解压后约 {}。\n",
+                r.entries,
+                human_size(r.total_compressed),
+                human_size(r.total_uncompressed)
+            ));
+        }
+    } else {
+        out.push_str(&format!("File: {} ({})\n", r.file, format_label));
+        if r.format != "unsupported" {
+            out.push_str(&format!(
+                "{} entries, {} compressed, about {} extracted.\n",
+                r.entries,
+                human_size(r.total_compressed),
+                human_size(r.total_uncompressed)
+            ));
+        }
     }
     if r.findings.is_empty() {
-        out.push_str("检查项: 路径穿越、链接、炸弹比例、伪装扩展名、乱码等都没发现异常。\n");
+        out.push_str(pick(
+            lang,
+            "体检报告: 路径穿越、链接、炸弹比例、伪装扩展名、乱码等都没发现异常。\n",
+            "Report: no path traversal, links, bomb ratios, disguised extensions, mojibake or other anomalies found.\n",
+        ));
     } else {
-        out.push_str(&format!("\n发现 {} 个问题:\n", r.findings.len()));
+        if lang.is_zh() {
+            out.push_str(&format!("\n体检报告: 发现 {} 个问题:\n", r.findings.len()));
+        } else {
+            out.push_str(&format!("\nReport: {} finding(s):\n", r.findings.len()));
+        }
         for (i, f) in r.findings.iter().enumerate() {
             out.push_str(&format!(
                 "\n{}. [{}] {}\n",
                 i + 1,
-                f.severity.zh(),
+                f.severity.label(lang),
                 f.message
             ));
             if !f.entry.is_empty() {
-                out.push_str(&format!("   文件: {}\n", f.entry));
+                out.push_str(&format!(
+                    "   {}: {}\n",
+                    pick(lang, "文件", "Entry"),
+                    f.entry
+                ));
             }
             if let Some(p) = &f.preview {
-                out.push_str(&format!("   文件名推测是: {p}\n"));
+                out.push_str(&format!(
+                    "   {}: {p}\n",
+                    pick(lang, "文件名推测是", "Filename probably is")
+                ));
             }
-            out.push_str(&format!("   怎么办: {}\n", f.suggestion));
+            out.push_str(&format!(
+                "   {}: {}\n",
+                pick(lang, "修复建议", "Fix"),
+                f.suggestion
+            ));
         }
     }
-    out.push_str("\n（unpackvet 只读检查结构，没有解压、没有写任何文件；ok 不等于安全。）\n");
+    out.push_str(pick(
+        lang,
+        "\n（unpackvet 只读检查结构，没有解压、没有写任何文件；ok 不等于安全。）\n",
+        "\n(unpackvet checked structure read-only; it extracted nothing and wrote no files. ok does not mean safe.)\n",
+    ));
     out
 }
 
@@ -1321,4 +2017,67 @@ fn report_json(r: &Report) -> String {
     }
     out.push_str("]}");
     out
+}
+
+#[cfg(test)]
+mod lang_tests {
+    use super::*;
+
+    #[test]
+    fn locale_precedence_and_zh_detection() {
+        // LANG alone.
+        assert_eq!(Lang::detect(None, None, Some("zh_CN.UTF-8")), Lang::Zh);
+        assert_eq!(Lang::detect(None, None, Some("zh-Hans")), Lang::Zh);
+        assert_eq!(Lang::detect(None, None, Some("en_US.UTF-8")), Lang::En);
+        // LC_MESSAGES beats LANG; LC_ALL beats both, in both directions.
+        assert_eq!(
+            Lang::detect(None, Some("zh_TW.UTF-8"), Some("en_US.UTF-8")),
+            Lang::Zh
+        );
+        assert_eq!(
+            Lang::detect(
+                Some("en_US.UTF-8"),
+                Some("zh_CN.UTF-8"),
+                Some("zh_CN.UTF-8")
+            ),
+            Lang::En
+        );
+        assert_eq!(
+            Lang::detect(Some("zh_CN.UTF-8"), None, Some("en_US.UTF-8")),
+            Lang::Zh
+        );
+        // Empty values fall through; unset/C/POSIX/other mean English.
+        assert_eq!(
+            Lang::detect(Some(""), Some("  "), Some("zh_CN.UTF-8")),
+            Lang::Zh
+        );
+        assert_eq!(Lang::detect(None, None, None), Lang::En);
+        assert_eq!(Lang::detect(None, None, Some("C.UTF-8")), Lang::En);
+        assert_eq!(Lang::detect(None, None, Some("ja_JP.UTF-8")), Lang::En);
+        // Case-insensitive zh detection.
+        assert_eq!(Lang::detect(None, None, Some("ZH_cn")), Lang::Zh);
+    }
+
+    #[test]
+    fn explicit_lang_parsing() {
+        assert_eq!(Lang::parse("zh"), Some(Lang::Zh));
+        assert_eq!(Lang::parse("zh-CN"), Some(Lang::Zh));
+        assert_eq!(Lang::parse("zh_CN.UTF-8"), Some(Lang::Zh));
+        assert_eq!(Lang::parse("en"), Some(Lang::En));
+        assert_eq!(Lang::parse("en-US"), Some(Lang::En));
+        assert_eq!(Lang::parse("fr"), None);
+        assert_eq!(Lang::parse(""), None);
+    }
+
+    #[test]
+    fn severity_labels_unified_terms() {
+        assert_eq!(Severity::Critical.label(Lang::Zh), "严重");
+        assert_eq!(Severity::High.label(Lang::Zh), "高");
+        assert_eq!(Severity::Warn.label(Lang::Zh), "警告");
+        assert_eq!(Severity::Info.label(Lang::Zh), "提示");
+        assert_eq!(Severity::Critical.label(Lang::En), "critical");
+        assert_eq!(Severity::Warn.label(Lang::En), "warn");
+        // JSON severity values stay English regardless of language.
+        assert_eq!(Severity::High.as_str(), "high");
+    }
 }

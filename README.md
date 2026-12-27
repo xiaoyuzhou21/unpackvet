@@ -1,8 +1,10 @@
-[简体中文](README.zh-CN.md) | English
+**🌐 语言 / Language：[简体中文](README.zh-CN.md) · English** · 中文界面：`unpackvet --lang zh --help`（默认跟随 locale，中文 locale 自动中文）
 
 # unpackvet
 
 > Vet an archive **before** you extract it.
+>
+> 解压之前，先给压缩包做一次体检：只读检查 ZIP / 未压缩 TAR 的路径穿越、链接逃逸、解压炸弹、双扩展名伪装与 GBK 中文乱码，**ok ≠ 安全**。完整中文说明见 [README.zh-CN.md](README.zh-CN.md)。
 
 [![CI](https://img.shields.io/github/actions/workflow/status/xiaoyuzhou21/unpackvet/ci.yml?branch=main&label=CI)](https://github.com/xiaoyuzhou21/unpackvet/actions)
 [![Release](https://img.shields.io/github/v/release/xiaoyuzhou21/unpackvet)](https://github.com/xiaoyuzhou21/unpackvet/releases)
@@ -61,9 +63,11 @@ unpackvet replaces exactly one slice of the archive workflow: the
 
 ## Status
 
-v0.1.1. Binary size: 563,048 bytes (~550 KiB), the v0.1.1 Linux
-x86_64 release build, stripped (2026-12-27). Other platforms will
-differ; we won't quote a number we haven't measured.
+v0.1.2 — bilingual interface (`--lang zh|en`, locale-following by
+default). Binary size ~550 KiB (563,048 bytes measured on the v0.1.1
+Linux x86_64 release build, stripped, 2026-12-27; v0.1.2 not
+re-measured). Other platforms will differ; we won't quote a number
+we haven't measured.
 
 ## Install
 
@@ -78,21 +82,23 @@ cargo build --release --locked
 ./target/release/unpackvet check some-archive.zip
 ```
 
-There is also a single-file offline Chinese demo page
-([demo/index.html](demo/index.html), also attached to the release) that
+There is also a single-file offline demo page
+([demo/index.html](demo/index.html), also attached to the release;
+Chinese by default, with an English toggle) that
 checks a ZIP's central directory in your browser — files never leave
 your device. The demo implements a simplified subset of the CLI rules.
 
 ## Usage
 
 ```sh
-unpackvet check <file> [--json] [--max-ratio N]
+unpackvet check <file> [--json] [--max-ratio N] [--lang zh|en]
 ```
 
 | Option          | Meaning                                                                 |
 | --------------- | ----------------------------------------------------------------------- |
 | `--json`        | Emit machine-readable JSON (single line) instead of the human report.   |
 | `--max-ratio N` | Flag entries/archives whose uncompressed:compressed ratio exceeds `N`. Default 100; only entries (or archives) with at least 10 MiB uncompressed are flagged. |
+| `--lang zh\|en` | Interface language for help, the human report and errors. Explicit `--lang` wins (any position); without it the locale decides (`LC_ALL` > `LC_MESSAGES` > `LANG`; containing `zh` means Chinese, otherwise English). JSON field names always stay English; JSON values follow the language. |
 
 ### Exit codes
 
@@ -105,47 +111,49 @@ unpackvet check <file> [--json] [--max-ratio N]
 ### Example (human output, real capture)
 
 ```text
-$ unpackvet check examples/evil.zip
-结论: 先别解压，这个包有危险项。
-文件: examples/evil.zip（ZIP）
-里面有 5 个条目，压缩后 215 B，解压后约 261 B。
+$ unpackvet check examples/evil.zip --lang en
+Verdict: BLOCK (critical) — do not extract yet; this archive has high/critical findings.
+File: examples/evil.zip (ZIP)
+5 entries, 215 B compressed, about 261 B extracted.
 
-发现 4 个问题:
+Report: 4 finding(s):
 
-1. [严重危险] 文件名里带 ../，解压时可能写到你选的文件夹外面去（Zip-Slip）
-   文件: ../../evil.txt
-   怎么办: 不要解压这个包；来源不可信就直接删掉
+1. [critical] the entry name contains ../ and may write outside the folder you chose (Zip-Slip)
+   Entry: ../../evil.txt
+   Fix: do not extract this archive; delete it if the source is untrusted
 
-2. [危险] 和包里的「A.txt」只差大小写，在 Windows/macOS 上解压会互相覆盖
-   文件: a.txt
-   怎么办: 先别直接解压；让发送方改名，或在大小写敏感的文件系统里处理
+2. [high] differs only by case from "A.txt" in the archive; on Windows/macOS they overwrite each other on extraction
+   Entry: a.txt
+   Fix: do not extract directly; ask the sender to rename, or handle it on a case-sensitive filesystem
 
-3. [危险] 双扩展名伪装：看起来像 .pdf 文件，其实是可执行的 .exe 程序
-   文件: 发票.pdf.exe
-   怎么办: 不要双击打开；这多半是伪装成文档/图片的病毒
+3. [high] double-extension disguise: looks like a .pdf file but is really an executable .exe program
+   Entry: 发票.pdf.exe
+   Fix: do not double-click it; this is most likely malware disguised as a document or image
 
-4. [注意] 包里还套着一个压缩包，里面的内容这次没检查到
-   文件: inner.zip
-   怎么办: 解压后对里面的包再跑一次 unpackvet check
+4. [warn] the archive contains another archive whose contents were not checked this time
+   Entry: inner.zip
+   Fix: after extracting, run unpackvet check on the inner archive too
 
-（unpackvet 只读检查结构，没有解压、没有写任何文件；ok 不等于安全。）
+(unpackvet checked structure read-only; it extracted nothing and wrote no files. ok does not mean safe.)
 $ echo $?
 1
 ```
 
-(The human report is currently Chinese; the JSON report's codes,
-severities and exit codes are the language-neutral contract.)
+(With `--lang zh` — or a Chinese locale — the same report is in
+Chinese: 结论：未通过（严重）, severity labels 严重/高/警告, 修复建议.
+JSON codes, severities and exit codes are the language-neutral
+contract; JSON field names stay English in both languages.)
 
 ### Example (JSON output, real capture, pretty-printed)
 
 ```sh
-unpackvet check examples/evil.zip --json
+unpackvet check examples/evil.zip --json --lang en
 ```
 
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -154,17 +162,17 @@ unpackvet check examples/evil.zip --json
   "verdict": "block",
   "findings": [
     {"severity": "critical", "code": "PATH_TRAVERSAL", "entry": "../../evil.txt",
-     "message": "文件名里带 ../，解压时可能写到你选的文件夹外面去（Zip-Slip）",
-     "suggestion": "不要解压这个包；来源不可信就直接删掉"},
+     "message": "the entry name contains ../ and may write outside the folder you chose (Zip-Slip)",
+     "suggestion": "do not extract this archive; delete it if the source is untrusted"},
     {"severity": "high", "code": "CASE_COLLISION", "entry": "a.txt",
-     "message": "和包里的「A.txt」只差大小写，在 Windows/macOS 上解压会互相覆盖",
-     "suggestion": "先别直接解压；让发送方改名，或在大小写敏感的文件系统里处理"},
+     "message": "differs only by case from \"A.txt\" in the archive; on Windows/macOS they overwrite each other on extraction",
+     "suggestion": "do not extract directly; ask the sender to rename, or handle it on a case-sensitive filesystem"},
     {"severity": "high", "code": "DOUBLE_EXTENSION", "entry": "发票.pdf.exe",
-     "message": "双扩展名伪装：看起来像 .pdf 文件，其实是可执行的 .exe 程序",
-     "suggestion": "不要双击打开；这多半是伪装成文档/图片的病毒"},
+     "message": "double-extension disguise: looks like a .pdf file but is really an executable .exe program",
+     "suggestion": "do not double-click it; this is most likely malware disguised as a document or image"},
     {"severity": "warn", "code": "NESTED_ARCHIVE", "entry": "inner.zip",
-     "message": "包里还套着一个压缩包，里面的内容这次没检查到",
-     "suggestion": "解压后对里面的包再跑一次 unpackvet check"}
+     "message": "the archive contains another archive whose contents were not checked this time",
+     "suggestion": "after extracting, run unpackvet check on the inner archive too"}
   ]
 }
 ```
@@ -223,6 +231,7 @@ Field notes:
   still printed as-is in the human report. Prefer `--json` in scripts.
 - **The demo page is a simplified subset** of the CLI rules (ZIP
   central directory only) and its severities may differ from the CLI.
+  It is Chinese by default with an English toggle.
 
 ## Using unpackvet as an agent / CI gate
 

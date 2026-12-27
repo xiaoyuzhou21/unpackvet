@@ -10,7 +10,10 @@ archives. It reports structural risks (path traversal / Zip-Slip,
 escaping symlinks and hardlinks, decompression-bomb ratios, nested
 archives, double-extension disguises, case collisions, Windows reserved
 names, filename-encoding mojibake with a decoded preview) as JSON plus
-an exit code. It never extracts anything itself.
+an exit code. It never extracts anything itself. The interface is
+bilingual (`--lang zh|en`, locale-following by default); JSON field
+names stay English and `message`/`suggestion` values follow the
+language, so pass `--lang en` if you need English messages.
 
 ## The rule
 
@@ -51,7 +54,7 @@ and do not extract first and check later.
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "file": "downloads.zip",
   "format": "zip",
   "entries": 128,

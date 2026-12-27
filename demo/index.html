@@ -123,41 +123,43 @@
   footer{color:var(--muted);font-size:13px;margin-top:22px;padding:0 2px}
   footer p{margin:6px 0}
   .err{background:var(--bad-bg);color:var(--bad);border-radius:12px;padding:12px 14px;font-weight:600}
+  .lang-toggle{width:auto;min-height:40px;padding:6px 16px;border-radius:999px;font-size:14px;float:right}
 </style>
 </head>
 <body>
 <main>
   <header>
+    <button type="button" id="lang-toggle" class="lang-toggle" aria-label="Language / 语言">English</button>
     <div class="brand">unpackvet</div>
-    <h1>解压前，先体检。</h1>
-    <p class="lede">压缩包先别急着解。unpackvet 只读检查包里的目录清单，提前揪出路径穿越、双扩展名伪装、中文乱码、解压炸弹比例、链接与大小写冲突等问题——不解压、不运行里面的任何文件。</p>
+    <h1 id="h1">解压前，先体检。</h1>
+    <p class="lede" id="lede">压缩包先别急着解。unpackvet 只读检查包里的目录清单，提前揪出路径穿越、双扩展名伪装、中文乱码、解压炸弹比例、链接与大小写冲突等问题——不解压、不运行里面的任何文件。</p>
   </header>
 
-  <section class="card" aria-label="内置样例">
-    <h2>一键试三个样例包</h2>
-    <p class="hint">样例 ZIP 由本页 JS 在你的浏览器里现场构造（stored 方法 + 真实 CRC32），点一下就生成并检查。</p>
+  <section class="card" aria-label="内置样例 / Samples">
+    <h2 id="samples-h">一键试三个样例包</h2>
+    <p class="hint" id="samples-hint">样例 ZIP 由本页 JS 在你的浏览器里现场构造（stored 方法 + 真实 CRC32），点一下就生成并检查。</p>
     <div class="btns">
-      <button type="button" id="btn-normal" class="primary">① 正常包<span class="sub">普通文档与照片，应判「可解压」</span></button>
+      <button type="button" id="btn-normal" class="primary">① 正常包<span class="sub">普通文档与照片，应判「通过体检」</span></button>
       <button type="button" id="btn-evil">② 恶意包<span class="sub">../../ 穿越 + 发票.pdf.exe + 嵌套 zip</span></button>
       <button type="button" id="btn-garbled">③ 中文乱码包<span class="sub">GBK 文件名、无 UTF-8 标记，看修复预览</span></button>
     </div>
   </section>
 
-  <section class="card" aria-label="检查本地文件">
-    <h2>检查你自己的 .zip</h2>
-    <p class="hint">选择本地 ZIP 文件，浏览器只解析中央目录（条目清单），不解压内容。</p>
-    <label class="file-label" for="file-input">选择本地 .zip 文件<span class="sub">点这里从「文件」App 里选一个压缩包</span></label>
+  <section class="card" aria-label="检查本地文件 / Check a local file">
+    <h2 id="own-h">检查你自己的 .zip</h2>
+    <p class="hint" id="own-hint">选择本地 ZIP 文件，浏览器只解析中央目录（条目清单），不解压内容。</p>
+    <label class="file-label" for="file-input"><span id="file-label-text">选择本地 .zip 文件<span class="sub">点这里从「文件」App 里选一个压缩包</span></span></label>
     <input type="file" id="file-input" accept=".zip,application/zip">
-    <div class="privacy"><span aria-hidden="true">🔒</span><span><b>文件不上传。</b>解析全程在你这台设备的浏览器本地完成，本页离线可用、不联网、不收集任何数据。</span></div>
+    <div class="privacy"><span aria-hidden="true">🔒</span><span id="privacy-text"><b>文件不上传。</b>解析全程在你这台设备的浏览器本地完成，本页离线可用、不联网、不收集任何数据。</span></div>
   </section>
 
-  <section class="card" id="report" aria-live="polite" aria-label="体检报告">
+  <section class="card" id="report" aria-live="polite" aria-label="体检报告 / Report">
     <div id="report-body"></div>
   </section>
 
   <footer>
-    <p><b>范围说明（不夸大）：</b>本演示页是简化版，只查 ZIP 的中央目录声明值（不读数据区、不验 CRC），严重级可能与 CLI 不同；完整版 unpackvet CLI 查 ZIP 与未压缩 TAR。体检只能发现目录层面的结构性风险，<b>不是杀毒软件</b>，判「没发现结构问题」也不等于保证文件内容安全（ok ≠ 安全）——来历不明的包，即使体检通过也请谨慎打开里面的程序。</p>
-    <p>unpackvet 是独立的 MIT 开源项目：<a href="https://github.com/xiaoyuzhou21/unpackvet">github.com/xiaoyuzhou21/unpackvet</a>。本页为单文件离线演示，无外部资源。</p>
+    <p id="scope-text"><b>范围说明（不夸大）：</b>本演示页是简化版，只查 ZIP 的中央目录声明值（不读数据区、不验 CRC），严重级可能与 CLI 不同；完整版 unpackvet CLI 查 ZIP 与未压缩 TAR。体检只能发现目录层面的结构性风险，<b>不是杀毒软件</b>，判「通过体检」也不等于保证文件内容安全（ok ≠ 安全）——来历不明的包，即使体检通过也请谨慎打开里面的程序。</p>
+    <p id="project-text">unpackvet 是独立的 MIT 开源项目：<a href="https://github.com/xiaoyuzhou21/unpackvet">github.com/xiaoyuzhou21/unpackvet</a>。本页为单文件离线演示，无外部资源。</p>
   </footer>
 </main>
 
@@ -289,15 +291,15 @@ function parseCentralDirectory(buf){
   for(var i=bytes.length-22;i>=scanStart;i--){
     if(view.getUint32(i,true)===0x06054b50){eocd=i;break;}
   }
-  if(eocd<0) throw new Error("没找到 ZIP 中央目录结尾标记（EOCD），这可能不是 ZIP 文件，或文件已损坏。");
+  if(eocd<0) throw new Error(T().errNoEocd);
   var total=view.getUint16(eocd+10,true);
   var cdOffset=view.getUint32(eocd+16,true);
   if(total===0xFFFF||cdOffset===0xFFFFFFFF)
-    throw new Error("这是 ZIP64 大文件，演示页暂不解析；完整版 CLI 支持。");
+    throw new Error(T().errZip64);
   var entries=[],pos=cdOffset;
   for(var n=0;n<total;n++){
     if(pos+46>bytes.length||view.getUint32(pos,true)!==0x02014b50)
-      throw new Error("中央目录在第 "+(n+1)+" 条处损坏或截断，无法继续只读解析。");
+      throw new Error(T().errCd(n+1));
     var nameLen=view.getUint16(pos+28,true);
     var extraLen=view.getUint16(pos+30,true);
     var commentLen=view.getUint16(pos+32,true);
@@ -331,15 +333,224 @@ function decodeName(e){
   e.isSymlink=((unixMode&0o170000)===0o120000);
 }
 
-/* ============ 体检规则 ============ */
+/* ============ 界面语言（中文默认，可切换 English） ============ */
+var LANG="zh";
+var STR={
+zh:{
+  title:"unpackvet · 解压前先体检",
+  h1:"解压前，先体检。",
+  lede:"压缩包先别急着解。unpackvet 只读检查包里的目录清单，提前揪出路径穿越、双扩展名伪装、中文乱码、解压炸弹比例、链接与大小写冲突等问题——不解压、不运行里面的任何文件。",
+  samplesH:"一键试三个样例包",
+  samplesHint:"样例 ZIP 由本页 JS 在你的浏览器里现场构造（stored 方法 + 真实 CRC32），点一下就生成并检查。",
+  btnNormal:"① 正常包",btnNormalSub:"普通文档与照片，应判「通过体检」",
+  btnEvil:"② 恶意包",btnEvilSub:"../../ 穿越 + 发票.pdf.exe + 嵌套 zip",
+  btnGarbled:"③ 中文乱码包",btnGarbledSub:"GBK 文件名、无 UTF-8 标记，看修复预览",
+  ownH:"检查你自己的 .zip",
+  ownHint:"选择本地 ZIP 文件，浏览器只解析中央目录（条目清单），不解压内容。",
+  fileLabel:"选择本地 .zip 文件",fileSub:"点这里从「文件」App 里选一个压缩包",
+  privacy:"<b>文件不上传。</b>解析全程在你这台设备的浏览器本地完成，本页离线可用、不联网、不收集任何数据。",
+  scope:"<b>范围说明（不夸大）：</b>本演示页是简化版，只查 ZIP 的中央目录声明值（不读数据区、不验 CRC），严重级可能与 CLI 不同；完整版 unpackvet CLI 查 ZIP 与未压缩 TAR。体检只能发现目录层面的结构性风险，<b>不是杀毒软件</b>，判「通过体检」也不等于保证文件内容安全（ok ≠ 安全）——来历不明的包，即使体检通过也请谨慎打开里面的程序。",
+  project:'unpackvet 是独立的 MIT 开源项目：<a href="https://github.com/xiaoyuzhou21/unpackvet">github.com/xiaoyuzhou21/unpackvet</a>。本页为单文件离线演示，无外部资源。',
+  toggle:"English",
+  sev:{high:"高",warn:"警告",info:"提示"},
+  verdictBad:"⛔ 未通过：拦截",verdictWarn:"⚠️ 警告：谨慎",verdictOk:"✅ 通过体检",
+  statEntries:"条目数",statFindings:"发现问题",statExtracted:"解压后约",statRatio:"膨胀比",
+  findingsH:"体检报告：发现列表",
+  clean:"目录层面未发现路径穿越、伪装扩展名、乱码、链接或炸弹比例等问题。提醒：通过体检不等于内容杀毒通过（ok ≠ 安全），来历不明的程序仍不要运行。",
+  advicePrefix:"修复建议：",
+  entriesH:"条目清单（中央目录，只读）",
+  tagDir:"目录",tagSymlink:"符号链接",tagDouble:"双扩展名",tagExec:"可执行",tagNested:"嵌套包",tagEncrypted:"加密",tagGbk:"疑似 GBK",
+  misread:"误读：",fixPreview:"修复预览：",
+  meta:function(e){return "压缩 "+fmtBytes(e.compSize)+" · 解压后 "+fmtBytes(e.uncompSize)
+    +" · 方法 "+(e.method===0?"stored":e.method===8?"deflate":"#"+e.method)
+    +" · 文件名编码 "+(e.utf8Flag?"UTF-8":(e.hasHighBytes?"未标记（疑似 GBK）":"ASCII"));},
+  checkFailed:"检查失败：",readFailed:"读取文件失败，请重新选择。",
+  sampleNormal:"内置样例① 正常包（现场构造）",
+  sampleEvil:"内置样例② 恶意包（现场构造）",
+  sampleGarbled:"内置样例③ 中文乱码包（现场构造）",
+  localFile:function(n){return "本地文件："+n;},
+  errNoEocd:"没找到 ZIP 中央目录结尾标记（EOCD），这可能不是 ZIP 文件，或文件已损坏。",
+  errZip64:"这是 ZIP64 大文件，演示页暂不解析；完整版 CLI 支持。",
+  errCd:function(n){return "中央目录在第 "+n+" 条处损坏或截断，无法继续只读解析。";},
+  f:{
+    traversal:function(name){return ["路径穿越："+name,
+      "文件名里带 <code>..</code>，解压时可能把文件写到解压目录外面（覆盖系统或其它文件夹里的文件）。这是压缩包最经典的攻击手法（Zip Slip）。",
+      "不要解压；如确需其中文件，用只读方式逐个取出并改名。"];},
+    absolute:function(name){return ["绝对路径："+name,
+      "条目使用绝对路径，解压工具若不拦截，会直接往该位置写文件。",
+      "不要直接解压；先确认来源可信。"];},
+    backslash:function(name){return ["反斜杠路径："+name,
+      "文件名含反斜杠，在 Windows 上可能被当作目录分隔符，绕过只检查正斜杠的工具。",
+      "在 Windows 上解压前先改名或换用会拦截的工具。"];},
+    doubleExt:function(name){return ["双扩展名伪装："+name,
+      "看起来像文档/图片，真正的扩展名却是可执行程序。系统若隐藏扩展名，双击就会运行它而不是打开文档。",
+      "不要双击；除非你明确知道它是什么程序，否则删除。"];},
+    exec:function(name){return ["可执行文件："+name,
+      "包里直接装着可运行的程序/脚本。体检只能指出它存在，无法判断它是否安全。",
+      "只运行来源可信、且你预期会收到的程序。"];},
+    nested:function(name){return ["嵌套压缩包："+name,
+      "包中包：外层体检看不到内层内容，恶意文件常藏在内层绕过检查。",
+      "把内层包单独再体检一次，再决定是否解压。"];},
+    symlink:function(name){return ["符号链接："+name,
+      "这是符号链接条目，解压后可能指向系统目录，后续条目再借它把文件写到外面。",
+      "不要用会还原链接的方式解压；普通文档包不应含链接。"];},
+    mojibake:function(name,fix,wrong){return ["文件名疑似乱码（无 UTF-8 标记）："+name,
+      "文件名含非 ASCII 字节但没设 UTF-8 标记，多为老式 GBK 编码。"+wrong+fix,
+      "用支持 GBK 文件名的工具解压，或先按修复预览改名，避免解出一堆乱码名。"];},
+    gbkFix:function(n){return "用 GBK 解码的修复预览：<code>"+esc(n)+"</code>";},
+    gbkNoFix:"未能用 GBK 还原。",
+    gbkWrong:function(n){return "按西文编码误读会变成：<code>"+esc(n)+"</code>。";},
+    encrypted:function(name){return ["条目已加密："+name,
+      "该条目带加密标记，体检无法看到内容，杀毒软件通常也扫不了。",
+      "只打开你预期加密、且密码来源可信的包。"];},
+    bomb:function(name,comp,uncomp,ratio){return ["疑似解压炸弹："+name,
+      "压缩后 "+fmtBytes(comp)+"，解开却有 "+fmtBytes(uncomp)+"（约 "+Math.round(ratio)+" 倍）。极端膨胀比是 zip 炸弹的典型特征。",
+      "不要解压；确认这真的是你预期的文件。"];},
+    ratioHigh:function(name,comp,uncomp,ratio){return ["膨胀比较高："+name,
+      "压缩后 "+fmtBytes(comp)+"，解开 "+fmtBytes(uncomp)+"（约 "+Math.round(ratio)+" 倍）。文本类文件可能正常，但值得留意。",
+      "留意磁盘空间，来源不明时先别解。"];},
+    duplicate:function(name){return ["重名条目："+name,
+      "同名条目出现多次，解压时后者会覆盖前者，可能被用来偷换文件。",
+      "逐个核对，确认哪一份才是你要的。"];},
+    caseCollision:function(a,b){return ["大小写冲突："+a+" 与 "+b,
+      "两个文件名只差大小写。在 macOS/Windows 的默认文件系统上它们会互相覆盖。",
+      "解压前先改名区分，或在大小写敏感的目录里处理。"];},
+    noise:function(name){return ["系统噪音文件："+name,
+      "macOS 打包时带入的元数据文件，一般无害，只是解压后多出无用文件。",
+      "可忽略，解压后删掉即可。"];},
+    wholeBomb:function(comp,uncomp){return ["整包膨胀比异常",
+      "整包压缩后 "+fmtBytes(comp)+"，解开约 "+fmtBytes(uncomp)+"（约 "+Math.round(uncomp/comp)+" 倍），疑似解压炸弹。",
+      "不要解压，先核实来源。"];},
+    tooMany:function(n){return ["条目数量异常多（"+n+" 条）",
+      "条目过多可能让解压工具卡死或耗尽磁盘 inode。",
+      "确认这是预期的包，再分批处理。"];},
+    empty:function(){return ["空压缩包","中央目录里没有任何条目。","确认文件是否下载完整。"];}
+  }
+},
+en:{
+  title:"unpackvet · Vet archives before extracting",
+  h1:"Vet it before you extract it.",
+  lede:"Do not rush to extract that archive. unpackvet read-only checks the entry list inside and flags path traversal, double-extension disguises, GBK filename mojibake, decompression-bomb ratios, links and case collisions — without extracting or running anything inside.",
+  samplesH:"Try three sample archives",
+  samplesHint:"The sample ZIPs are built in your browser by this page's JS (stored method + real CRC32); one tap builds and checks them.",
+  btnNormal:"1. Normal archive",btnNormalSub:"Ordinary documents and photos; should pass",
+  btnEvil:"2. Malicious archive",btnEvilSub:"../../ traversal + invoice.pdf.exe + nested zip",
+  btnGarbled:"3. GBK mojibake archive",btnGarbledSub:"GBK filenames, no UTF-8 flag; see the decoded preview",
+  ownH:"Check your own .zip",
+  ownHint:"Pick a local ZIP file; the browser only parses the central directory (entry list) and extracts nothing.",
+  fileLabel:"Choose a local .zip file",fileSub:"Tap to pick an archive from your Files app",
+  privacy:"<b>Nothing is uploaded.</b> Parsing happens entirely in this device's browser; this page works offline, makes no network requests and collects no data.",
+  scope:"<b>Scope (no exaggeration):</b> this demo is a simplified subset — it checks only the ZIP central directory's declared values (no data region, no CRC verification), so severities may differ from the CLI; the full unpackvet CLI checks ZIP and uncompressed TAR. A check can only find structural risks at the directory level; it is <b>not antivirus</b>, and passing does not guarantee the contents are safe (ok ≠ safe) — even if an archive of unknown origin passes, be careful opening programs inside it.",
+  project:'unpackvet is an independent MIT open-source project: <a href="https://github.com/xiaoyuzhou21/unpackvet">github.com/xiaoyuzhou21/unpackvet</a>. This page is a single-file offline demo with no external resources.',
+  toggle:"中文",
+  sev:{high:"high",warn:"warn",info:"info"},
+  verdictBad:"⛔ BLOCK",verdictWarn:"⚠️ WARN",verdictOk:"✅ PASS",
+  statEntries:"Entries",statFindings:"Findings",statExtracted:"Extracted ≈",statRatio:"Ratio",
+  findingsH:"Report: findings",
+  clean:"No path traversal, disguised extensions, mojibake, links or bomb ratios found at the directory level. Reminder: passing is not an antivirus pass (ok ≠ safe); do not run programs of unknown origin.",
+  advicePrefix:"Fix: ",
+  entriesH:"Entries (central directory, read-only)",
+  tagDir:"dir",tagSymlink:"symlink",tagDouble:"double ext",tagExec:"executable",tagNested:"nested",tagEncrypted:"encrypted",tagGbk:"likely GBK",
+  misread:"Misread: ",fixPreview:"Decoded preview: ",
+  meta:function(e){return "compressed "+fmtBytes(e.compSize)+" · extracted "+fmtBytes(e.uncompSize)
+    +" · method "+(e.method===0?"stored":e.method===8?"deflate":"#"+e.method)
+    +" · filename encoding "+(e.utf8Flag?"UTF-8":(e.hasHighBytes?"unflagged (likely GBK)":"ASCII"));},
+  checkFailed:"Check failed: ",readFailed:"Could not read the file; please choose it again.",
+  sampleNormal:"Sample 1: normal archive (built in-page)",
+  sampleEvil:"Sample 2: malicious archive (built in-page)",
+  sampleGarbled:"Sample 3: GBK mojibake archive (built in-page)",
+  localFile:function(n){return "Local file: "+n;},
+  errNoEocd:"No ZIP end-of-central-directory marker (EOCD) found; this may not be a ZIP file, or it is corrupt.",
+  errZip64:"This is a ZIP64 archive; the demo does not parse it, but the full CLI does.",
+  errCd:function(n){return "The central directory is corrupt or truncated at entry "+n+"; cannot continue the read-only parse.";},
+  f:{
+    traversal:function(name){return ["Path traversal: "+name,
+      "The name contains <code>..</code>; extraction may write outside the extraction folder (overwriting system or other files). This is the classic archive attack (Zip Slip).",
+      "Do not extract; if you truly need a file inside, take it out read-only one by one and rename it."];},
+    absolute:function(name){return ["Absolute path: "+name,
+      "The entry uses an absolute path; an extractor that does not block it will write straight to that location.",
+      "Do not extract directly; confirm the source is trusted first."];},
+    backslash:function(name){return ["Backslash path: "+name,
+      "The name contains backslashes, which Windows may treat as directory separators, bypassing tools that only check forward slashes.",
+      "Rename before extracting on Windows, or use a tool that blocks this."];},
+    doubleExt:function(name){return ["Double-extension disguise: "+name,
+      "It looks like a document/image, but the real extension is an executable program. If the system hides extensions, double-clicking runs it instead of opening a document.",
+      "Do not double-click; delete it unless you know exactly what program it is."];},
+    exec:function(name){return ["Executable file: "+name,
+      "The archive directly contains a runnable program/script. The check can only point out that it exists, not whether it is safe.",
+      "Only run programs from trusted sources that you expected to receive."];},
+    nested:function(name){return ["Nested archive: "+name,
+      "Archive within an archive: the outer check cannot see the inner contents, and malware often hides inside to evade checks.",
+      "Vet the inner archive separately before deciding whether to extract it."];},
+    symlink:function(name){return ["Symlink: "+name,
+      "This is a symlink entry; after extraction it may point at a system directory, and later entries may write through it.",
+      "Do not extract in a way that restores links; ordinary document archives should not contain links."];},
+    mojibake:function(name,fix,wrong){return ["Likely mojibake filename (no UTF-8 flag): "+name,
+      "The filename has non-ASCII bytes but no UTF-8 flag, usually legacy GBK encoding. "+wrong+fix,
+      "Extract with a tool that supports GBK filenames, or rename using the decoded preview first."];},
+    gbkFix:function(n){return "Decoded as GBK: <code>"+esc(n)+"</code>";},
+    gbkNoFix:"Could not decode it as GBK.",
+    gbkWrong:function(n){return "Misread as a Western encoding it becomes: <code>"+esc(n)+"</code>. ";},
+    encrypted:function(name){return ["Encrypted entry: "+name,
+      "This entry is flagged encrypted; the check cannot see its contents, and antivirus usually cannot scan it either.",
+      "Only open archives you expected to be encrypted, with a trusted password source."];},
+    bomb:function(name,comp,uncomp,ratio){return ["Likely decompression bomb: "+name,
+      fmtBytes(comp)+" compressed expands to "+fmtBytes(uncomp)+" (about "+Math.round(ratio)+"x). An extreme ratio is the classic zip-bomb signature.",
+      "Do not extract; confirm this is really the file you expected."];},
+    ratioHigh:function(name,comp,uncomp,ratio){return ["High expansion ratio: "+name,
+      fmtBytes(comp)+" compressed expands to "+fmtBytes(uncomp)+" (about "+Math.round(ratio)+"x). Text files can look like this, but it is worth noticing.",
+      "Watch disk space; do not extract yet if the source is unknown."];},
+    duplicate:function(name){return ["Duplicate entry: "+name,
+      "The same name appears more than once; on extraction the later copy overwrites the earlier one, which can be used to swap files.",
+      "Check each copy and confirm which one you actually want."];},
+    caseCollision:function(a,b){return ["Case collision: "+a+" vs "+b,
+      "The two names differ only by case. On the default macOS/Windows filesystems they overwrite each other.",
+      "Rename to distinguish them before extracting, or handle them in a case-sensitive directory."];},
+    noise:function(name){return ["System noise file: "+name,
+      "Metadata added by macOS when packing; generally harmless, just useless after extraction.",
+      "Ignore it, or delete it after extracting."];},
+    wholeBomb:function(comp,uncomp){return ["Whole-archive ratio anomaly",
+      "The archive is "+fmtBytes(comp)+" compressed and about "+fmtBytes(uncomp)+" extracted (about "+Math.round(uncomp/comp)+"x); likely a decompression bomb.",
+      "Do not extract; verify the source first."];},
+    tooMany:function(n){return ["Unusually many entries ("+n+")",
+      "Too many entries can hang extractors or exhaust disk inodes.",
+      "Confirm this is the expected archive, then handle it in batches."];},
+    empty:function(){return ["Empty archive","The central directory has no entries.","Check whether the file downloaded completely."];}
+  }
+}};
+function T(){return STR[LANG];}
+var lastCheck=null;
+function applyLang(){
+  var t=T();
+  document.documentElement.lang=(LANG==="zh"?"zh-CN":"en");
+  document.title=t.title;
+  document.getElementById("lang-toggle").textContent=t.toggle;
+  document.getElementById("h1").textContent=t.h1;
+  document.getElementById("lede").textContent=t.lede;
+  document.getElementById("samples-h").textContent=t.samplesH;
+  document.getElementById("samples-hint").textContent=t.samplesHint;
+  document.getElementById("btn-normal").innerHTML=esc(t.btnNormal)+'<span class="sub">'+esc(t.btnNormalSub)+"</span>";
+  document.getElementById("btn-evil").innerHTML=esc(t.btnEvil)+'<span class="sub">'+esc(t.btnEvilSub)+"</span>";
+  document.getElementById("btn-garbled").innerHTML=esc(t.btnGarbled)+'<span class="sub">'+esc(t.btnGarbledSub)+"</span>";
+  document.getElementById("own-h").textContent=t.ownH;
+  document.getElementById("own-hint").textContent=t.ownHint;
+  document.getElementById("file-label-text").innerHTML=esc(t.fileLabel)+'<span class="sub">'+esc(t.fileSub)+"</span>";
+  document.getElementById("privacy-text").innerHTML=t.privacy;
+  document.getElementById("scope-text").innerHTML=t.scope;
+  document.getElementById("project-text").innerHTML=t.project;
+  if(lastCheck) checkBytes(lastCheck.labelKey,lastCheck.bytes,false,lastCheck.fileName);
+}
+
+/* ============ 体检规则 / Checking rules ============ */
 var EXEC_EXT=/\.(exe|scr|com|bat|cmd|ps1|vbs|js|jse|wsf|msi|jar|dll|sh|app|dmg|pkg)$/i;
 var DOUBLE_EXT=/\.(pdf|docx?|xlsx?|pptx?|jpe?g|png|gif|txt|zip|rar|mp[34]|mov)\.(exe|scr|com|bat|cmd|ps1|vbs|js|jse|wsf|msi|jar|dll)$/i;
 var NESTED_EXT=/\.(zip|tar|tgz|tar\.gz|gz|bz2|xz|7z|rar)$/i;
 
 function analyze(entries){
+  var f=T().f;
   var findings=[];
-  function add(level,title,detail,advice){
-    findings.push({level:level,title:title,detail:detail,advice:advice});
+  function add(level,parts){
+    findings.push({level:level,title:parts[0],detail:parts[1],advice:parts[2]});
   }
   var totalComp=0,totalUncomp=0;
   var seenExact={},seenLower={};
@@ -348,202 +559,150 @@ function analyze(entries){
     var name=e.displayName;
     totalComp+=e.compSize;totalUncomp+=e.uncompSize;
 
-    /* 路径穿越 / 绝对路径 */
     var segments=name.split(/[\\/]+/);
-    if(segments.indexOf("..")>=0)
-      add("high","路径穿越："+name,
-        "文件名里带 <code>..</code>，解压时可能把文件写到解压目录外面（覆盖系统或其它文件夹里的文件）。这是压缩包最经典的攻击手法（Zip Slip）。",
-        "不要解压；如确需其中文件，用只读方式逐个取出并改名。");
-    if(/^\//.test(name)||/^[a-zA-Z]:[\\/]/.test(name))
-      add("high","绝对路径："+name,
-        "条目使用绝对路径，解压工具若不拦截，会直接往该位置写文件。",
-        "不要直接解压；先确认来源可信。");
-    else if(name.indexOf("\\")>=0)
-      add("warn","反斜杠路径："+name,
-        "文件名含反斜杠，在 Windows 上可能被当作目录分隔符，绕过只检查正斜杠的工具。",
-        "在 Windows 上解压前先改名或换用会拦截的工具。");
+    if(segments.indexOf("..")>=0) add("high",f.traversal(name));
+    if(/^\//.test(name)||/^[a-zA-Z]:[\\/]/.test(name)) add("high",f.absolute(name));
+    else if(name.indexOf("\\")>=0) add("warn",f.backslash(name));
 
-    /* 双扩展名伪装 / 可执行文件 */
-    if(DOUBLE_EXT.test(name))
-      add("high","双扩展名伪装："+name,
-        "看起来像文档/图片，真正的扩展名却是可执行程序。系统若隐藏扩展名，双击就会运行它而不是打开文档。",
-        "不要双击；除非你明确知道它是什么程序，否则删除。");
-    else if(EXEC_EXT.test(name)&&!e.isDir)
-      add("warn","可执行文件："+name,
-        "包里直接装着可运行的程序/脚本。体检只能指出它存在，无法判断它是否安全。",
-        "只运行来源可信、且你预期会收到的程序。");
+    if(DOUBLE_EXT.test(name)) add("high",f.doubleExt(name));
+    else if(EXEC_EXT.test(name)&&!e.isDir) add("warn",f.exec(name));
 
-    /* 嵌套压缩包 */
-    if(NESTED_EXT.test(name)&&!e.isDir)
-      add("warn","嵌套压缩包："+name,
-        "包中包：外层体检看不到内层内容，恶意文件常藏在内层绕过检查。",
-        "把内层包单独再体检一次，再决定是否解压。");
+    if(NESTED_EXT.test(name)&&!e.isDir) add("warn",f.nested(name));
+    if(e.isSymlink) add("high",f.symlink(name));
 
-    /* 链接 */
-    if(e.isSymlink)
-      add("high","符号链接："+name,
-        "这是符号链接条目，解压后可能指向系统目录，后续条目再借它把文件写到外面。",
-        "不要用会还原链接的方式解压；普通文档包不应含链接。");
-
-    /* 中文乱码 */
     if(!e.utf8Flag&&e.hasHighBytes){
-      var fix=e.nameGbk?("用 GBK 解码的修复预览：<code>"+esc(e.nameGbk)+"</code>"):"未能用 GBK 还原。";
-      var wrong=e.mojibake?("按西文编码误读会变成：<code>"+esc(e.mojibake)+"</code>。"):"";
-      add("warn","文件名疑似乱码（无 UTF-8 标记）："+(e.nameGbk||name),
-        "文件名含非 ASCII 字节但没设 UTF-8 标记，多为老式 GBK 编码。"+wrong+fix,
-        "用支持 GBK 文件名的工具解压，或先按修复预览改名，避免解出一堆乱码名。");
+      var fix=e.nameGbk?f.gbkFix(e.nameGbk):f.gbkNoFix;
+      var wrong=e.mojibake?f.gbkWrong(e.mojibake):"";
+      add("warn",f.mojibake(e.nameGbk||name,fix,wrong));
     }
 
-    /* 加密 */
-    if(e.flags&1)
-      add("warn","条目已加密："+name,
-        "该条目带加密标记，体检无法看到内容，杀毒软件通常也扫不了。",
-        "只打开你预期加密、且密码来源可信的包。");
+    if(e.flags&1) add("warn",f.encrypted(name));
 
-    /* 解压炸弹比例（单条目） */
     if(e.compSize>0&&e.uncompSize>=1024*1024){
       var ratio=e.uncompSize/e.compSize;
-      if(ratio>100)
-        add("high","疑似解压炸弹："+name,
-          "压缩后 "+fmtBytes(e.compSize)+"，解开却有 "+fmtBytes(e.uncompSize)+"（约 "+Math.round(ratio)+" 倍）。极端膨胀比是 zip 炸弹的典型特征。",
-          "不要解压；确认这真的是你预期的文件。");
-      else if(ratio>50)
-        add("info","膨胀比较高："+name,
-          "压缩后 "+fmtBytes(e.compSize)+"，解开 "+fmtBytes(e.uncompSize)+"（约 "+Math.round(ratio)+" 倍）。文本类文件可能正常，但值得留意。",
-          "留意磁盘空间，来源不明时先别解。");
+      if(ratio>100) add("high",f.bomb(name,e.compSize,e.uncompSize,ratio));
+      else if(ratio>50) add("info",f.ratioHigh(name,e.compSize,e.uncompSize,ratio));
     }
 
-    /* 重复 / 大小写冲突 */
-    if(seenExact[name])
-      add("warn","重名条目："+name,
-        "同名条目出现多次，解压时后者会覆盖前者，可能被用来偷换文件。",
-        "逐个核对，确认哪一份才是你要的。");
+    if(seenExact[name]) add("warn",f.duplicate(name));
     seenExact[name]=true;
     var lower=name.toLowerCase();
     if(seenLower[lower]&&seenLower[lower]!==name)
-      add("warn","大小写冲突："+seenLower[lower]+" 与 "+name,
-        "两个文件名只差大小写。在 macOS/Windows 的默认文件系统上它们会互相覆盖。",
-        "解压前先改名区分，或在大小写敏感的目录里处理。");
+      add("warn",f.caseCollision(seenLower[lower],name));
     seenLower[lower]=name;
 
-    /* 噪音文件 */
     if(/(^|\/)__MACOSX\//.test(name)||/(^|\/)\.DS_Store$/.test(name))
-      add("info","系统噪音文件："+name,
-        "macOS 打包时带入的元数据文件，一般无害，只是解压后多出无用文件。",
-        "可忽略，解压后删掉即可。");
+      add("info",f.noise(name));
   });
 
-  /* 整体指标 */
   if(totalComp>0&&totalUncomp>=10*1024*1024&&totalUncomp/totalComp>100)
-    add("high","整包膨胀比异常",
-      "整包压缩后 "+fmtBytes(totalComp)+"，解开约 "+fmtBytes(totalUncomp)+"（约 "+Math.round(totalUncomp/totalComp)+" 倍），疑似解压炸弹。",
-      "不要解压，先核实来源。");
-  if(entries.length>10000)
-    add("warn","条目数量异常多（"+entries.length+" 条）",
-      "条目过多可能让解压工具卡死或耗尽磁盘 inode。",
-      "确认这是预期的包，再分批处理。");
-  if(entries.length===0)
-    add("info","空压缩包","中央目录里没有任何条目。","确认文件是否下载完整。");
+    add("high",f.wholeBomb(totalComp,totalUncomp));
+  if(entries.length>10000) add("warn",f.tooMany(entries.length));
+  if(entries.length===0) add("info",f.empty());
 
   var order={high:0,warn:1,info:2};
   findings.sort(function(a,b){return order[a.level]-order[b.level];});
   return {findings:findings,totalComp:totalComp,totalUncomp:totalUncomp};
 }
 
-/* ============ 报告渲染 ============ */
-var SEV_LABEL={high:"危险",warn:"注意",info:"提示"};
-function renderReport(sourceLabel,byteLength,entries,result){
+/* ============ 报告渲染 / Report rendering ============ */
+function renderReport(sourceLabel,byteLength,entries,result,scroll){
+  var t=T();
   var findings=result.findings;
-  var hasHigh=findings.some(function(f){return f.level==="high";});
-  var hasWarn=findings.some(function(f){return f.level==="warn";});
-  var verdict=hasHigh?{cls:"bad",text:"⛔ 拦截"}
-             :hasWarn?{cls:"warn",text:"⚠️ 谨慎"}
-             :{cls:"ok",text:"✅ 可解压"};
+  var hasHigh=findings.some(function(x){return x.level==="high";});
+  var hasWarn=findings.some(function(x){return x.level==="warn";});
+  var verdict=hasHigh?{cls:"bad",text:t.verdictBad}
+             :hasWarn?{cls:"warn",text:t.verdictWarn}
+             :{cls:"ok",text:t.verdictOk};
   var ratio=result.totalComp>0?(result.totalUncomp/result.totalComp):1;
 
   var html="";
   html+='<div class="verdict"><span class="badge '+verdict.cls+'">'+verdict.text+'</span>'
        +'<span class="src">'+esc(sourceLabel)+' · '+fmtBytes(byteLength)+'</span></div>';
   html+='<div class="stats">'
-       +'<div class="stat"><div class="k">条目数</div><div class="v">'+entries.length+'</div></div>'
-       +'<div class="stat"><div class="k">发现问题</div><div class="v">'+findings.length+'</div></div>'
-       +'<div class="stat"><div class="k">解压后约</div><div class="v">'+fmtBytes(result.totalUncomp)+'</div></div>'
-       +'<div class="stat"><div class="k">膨胀比</div><div class="v">'+ratio.toFixed(1)+'×</div></div>'
+       +'<div class="stat"><div class="k">'+t.statEntries+'</div><div class="v">'+entries.length+'</div></div>'
+       +'<div class="stat"><div class="k">'+t.statFindings+'</div><div class="v">'+findings.length+'</div></div>'
+       +'<div class="stat"><div class="k">'+t.statExtracted+'</div><div class="v">'+fmtBytes(result.totalUncomp)+'</div></div>'
+       +'<div class="stat"><div class="k">'+t.statRatio+'</div><div class="v">'+ratio.toFixed(1)+'×</div></div>'
        +'</div>';
 
-  html+="<h3>发现列表</h3>";
+  html+="<h3>"+t.findingsH+"</h3>";
   if(findings.length===0){
-    html+='<div class="clean">目录层面未发现路径穿越、伪装扩展名、乱码、链接或炸弹比例等问题。提醒：这不等于内容杀毒通过，来历不明的程序仍不要运行。</div>';
+    html+='<div class="clean">'+t.clean+'</div>';
   }else{
-    findings.forEach(function(f){
-      html+='<div class="finding '+f.level+'"><span class="sev '+f.level+'">'+SEV_LABEL[f.level]+'</span>'
-           +'<span class="title">'+esc(f.title)+'</span>'
-           +"<p>"+f.detail+"</p>"
-           +'<p class="advice">建议：'+esc(f.advice)+"</p></div>";
+    findings.forEach(function(x){
+      html+='<div class="finding '+x.level+'"><span class="sev '+x.level+'">'+t.sev[x.level]+'</span>'
+           +'<span class="title">'+esc(x.title)+'</span>'
+           +"<p>"+x.detail+"</p>"
+           +'<p class="advice">'+esc(t.advicePrefix+x.advice)+"</p></div>";
     });
   }
 
-  html+="<h3>条目清单（中央目录，只读）</h3><ul class=\"entries\">";
+  html+="<h3>"+t.entriesH+"</h3><ul class=\"entries\">";
   entries.forEach(function(e){
     var tags="";
-    if(e.isDir) tags+='<span class="tag">目录</span>';
-    if(e.isSymlink) tags+='<span class="tag bad">符号链接</span>';
-    if(DOUBLE_EXT.test(e.displayName)) tags+='<span class="tag bad">双扩展名</span>';
-    else if(EXEC_EXT.test(e.displayName)&&!e.isDir) tags+='<span class="tag warn">可执行</span>';
-    if(NESTED_EXT.test(e.displayName)&&!e.isDir) tags+='<span class="tag warn">嵌套包</span>';
-    if(e.flags&1) tags+='<span class="tag warn">加密</span>';
-    if(!e.utf8Flag&&e.hasHighBytes) tags+='<span class="tag warn">疑似 GBK</span>';
+    if(e.isDir) tags+='<span class="tag">'+t.tagDir+'</span>';
+    if(e.isSymlink) tags+='<span class="tag bad">'+t.tagSymlink+'</span>';
+    if(DOUBLE_EXT.test(e.displayName)) tags+='<span class="tag bad">'+t.tagDouble+'</span>';
+    else if(EXEC_EXT.test(e.displayName)&&!e.isDir) tags+='<span class="tag warn">'+t.tagExec+'</span>';
+    if(NESTED_EXT.test(e.displayName)&&!e.isDir) tags+='<span class="tag warn">'+t.tagNested+'</span>';
+    if(e.flags&1) tags+='<span class="tag warn">'+t.tagEncrypted+'</span>';
+    if(!e.utf8Flag&&e.hasHighBytes) tags+='<span class="tag warn">'+t.tagGbk+'</span>';
     html+='<li><div class="ename">'+esc(e.displayName)+tags+"</div>";
     if(e.nameGbk&&e.mojibake)
-      html+='<div class="fix">误读：<span class="from">'+esc(e.mojibake)+'</span> → 修复预览：<span class="to">'+esc(e.nameGbk)+"</span></div>";
-    html+='<div class="emeta">压缩 '+fmtBytes(e.compSize)+" · 解压后 "+fmtBytes(e.uncompSize)
-         +" · 方法 "+(e.method===0?"stored":e.method===8?"deflate":"#"+e.method)
-         +" · 文件名编码 "+(e.utf8Flag?"UTF-8":(e.hasHighBytes?"未标记（疑似 GBK）":"ASCII"))
-         +"</div></li>";
+      html+='<div class="fix">'+t.misread+'<span class="from">'+esc(e.mojibake)+'</span> → '+t.fixPreview+'<span class="to">'+esc(e.nameGbk)+"</span></div>";
+    html+='<div class="emeta">'+esc(t.meta(e))+"</div></li>";
   });
   html+="</ul>";
 
   var report=document.getElementById("report");
   document.getElementById("report-body").innerHTML=html;
   report.classList.add("show");
-  report.scrollIntoView({behavior:"smooth",block:"start"});
+  if(scroll!==false) report.scrollIntoView({behavior:"smooth",block:"start"});
 }
-function renderError(msg){
+function renderError(msg,scroll){
   var report=document.getElementById("report");
   document.getElementById("report-body").innerHTML='<div class="err">'+esc(msg)+"</div>";
   report.classList.add("show");
-  report.scrollIntoView({behavior:"smooth",block:"start"});
+  if(scroll!==false) report.scrollIntoView({behavior:"smooth",block:"start"});
 }
-function checkBytes(sourceLabel,bytes){
+function checkBytes(labelKey,bytes,scroll,fileName){
+  lastCheck={labelKey:labelKey,bytes:bytes,fileName:fileName};
+  var label=(labelKey==="local")?T().localFile(fileName):T()[labelKey];
   try{
     var buf=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength);
     var entries=parseCentralDirectory(buf);
-    renderReport(sourceLabel,bytes.byteLength,entries,analyze(entries));
+    renderReport(label,bytes.byteLength,entries,analyze(entries),scroll);
   }catch(err){
-    renderError("检查失败："+err.message);
+    renderError(T().checkFailed+err.message,scroll);
   }
 }
 
 /* ============ 交互 ============ */
+document.getElementById("lang-toggle").addEventListener("click",function(){
+  LANG=(LANG==="zh"?"en":"zh");
+  applyLang();
+});
 document.getElementById("btn-normal").addEventListener("click",function(){
-  checkBytes("内置样例① 正常包（现场构造）",sampleNormal());
+  checkBytes("sampleNormal",sampleNormal());
 });
 document.getElementById("btn-evil").addEventListener("click",function(){
-  checkBytes("内置样例② 恶意包（现场构造）",sampleEvil());
+  checkBytes("sampleEvil",sampleEvil());
 });
 document.getElementById("btn-garbled").addEventListener("click",function(){
-  checkBytes("内置样例③ 中文乱码包（现场构造）",sampleGarbled());
+  checkBytes("sampleGarbled",sampleGarbled());
 });
 document.getElementById("file-input").addEventListener("change",function(ev){
   var file=ev.target.files&&ev.target.files[0];
   if(!file) return;
   file.arrayBuffer().then(function(buf){
-    checkBytes("本地文件："+file.name,new Uint8Array(buf));
+    checkBytes("local",new Uint8Array(buf),true,file.name);
   }).catch(function(){
-    renderError("读取文件失败，请重新选择。");
+    renderError(T().readFailed);
   });
   ev.target.value="";
 });
+applyLang();
 </script>
 </body>
 </html>

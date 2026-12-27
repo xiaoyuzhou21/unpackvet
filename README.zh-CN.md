@@ -1,4 +1,4 @@
-简体中文 | [English](README.md)
+**🌐 语言 / Language：简体中文 · [English](README.md)** · 英文界面：`unpackvet --lang en --help`（默认跟随 locale）
 
 # unpackvet
 
@@ -55,9 +55,10 @@ unpackvet 只替代压缩包工作流中的一个切片：**解压前检查**。
 
 ## 状态
 
-v0.1.1。二进制体积：563,048 字节（约 550 KiB），v0.1.1 资产，2026-12-27 在
-Linux x86_64 上 release 构建并 strip 后实测；其他平台会有差异，
-没实测过的数字我们不报。
+v0.1.2——界面双语（`--lang zh|en`，默认跟随 locale，中文用户默认中文）。
+二进制体积约 550 KiB（563,048 字节为 v0.1.1 资产 2026-12-27 在
+Linux x86_64 上 release 构建并 strip 后实测，v0.1.2 未复测）；
+其他平台会有差异，没实测过的数字我们不报。
 
 ## 安装
 
@@ -71,54 +72,55 @@ cargo build --release --locked
 ./target/release/unpackvet check some-archive.zip
 ```
 
-另有单文件离线中文演示页（[demo/index.html](demo/index.html)，Release
-里也附带），在浏览器里检查 ZIP 的中央目录，文件不离开你的设备。
-演示页是 CLI 规则的简化版。
+另有单文件离线演示页（[demo/index.html](demo/index.html)，Release
+里也附带；中文默认，可切换 English），在浏览器里检查 ZIP 的中央
+目录，文件不离开你的设备。演示页是 CLI 规则的简化版。
 
 ## 用法
 
 ```sh
-unpackvet check <file> [--json] [--max-ratio N]
+unpackvet check <文件> [--json] [--max-ratio N] [--lang zh|en]
 ```
 
 | 选项            | 含义                                                                 |
 | --------------- | -------------------------------------------------------------------- |
 | `--json`        | 输出机器可读的 JSON（单行），而非人类可读报告。                      |
 | `--max-ratio N` | 当条目/整包的未压缩:压缩比例超过 `N` 时报告。默认 100；仅当条目（或整包）未压缩大小至少 10 MiB 时才报，避免小文件误报。 |
+| `--lang zh\|en` | 界面语言（help/体检报告/错误）。显式 `--lang` 优先（任意位置）；未指定跟随 locale（`LC_ALL` > `LC_MESSAGES` > `LANG`，首个非空值含 `zh` 为中文，否则英文）。JSON 字段名始终英文，值随语言。 |
 
 ### 退出码
 
 | 退出码 | 含义                                                                 |
 | ------ | -------------------------------------------------------------------- |
-| `0`    | 检查完成：无 `high`/`critical` 级发现（可能仍有警告）。             |
-| `1`    | 已拦截：至少一项 `high`/`critical` 级发现。不要解压。               |
+| `0`    | 通过或只有警告：无 `high`/`critical` 级发现。                        |
+| `1`    | 未通过（拦截）：至少一项 `high`/`critical` 级发现。不要解压。        |
 | `2`    | 用法或解析错误：参数错误、文件不可读、格式不支持或压缩包损坏。什么都没验证过——应视为「未知」，而非「安全」。 |
 
 ### 示例（人类可读输出，真实捕获）
 
 ```text
 $ unpackvet check examples/evil.zip
-结论: 先别解压，这个包有危险项。
+结论: 未通过（严重）——先别解压，这个包有高/严重项。
 文件: examples/evil.zip（ZIP）
 里面有 5 个条目，压缩后 215 B，解压后约 261 B。
 
-发现 4 个问题:
+体检报告: 发现 4 个问题:
 
-1. [严重危险] 文件名里带 ../，解压时可能写到你选的文件夹外面去（Zip-Slip）
+1. [严重] 文件名里带 ../，解压时可能写到你选的文件夹外面去（Zip-Slip）
    文件: ../../evil.txt
-   怎么办: 不要解压这个包；来源不可信就直接删掉
+   修复建议: 不要解压这个包；来源不可信就直接删掉
 
-2. [危险] 和包里的「A.txt」只差大小写，在 Windows/macOS 上解压会互相覆盖
+2. [高] 和包里的「A.txt」只差大小写，在 Windows/macOS 上解压会互相覆盖
    文件: a.txt
-   怎么办: 先别直接解压；让发送方改名，或在大小写敏感的文件系统里处理
+   修复建议: 先别直接解压；让发送方改名，或在大小写敏感的文件系统里处理
 
-3. [危险] 双扩展名伪装：看起来像 .pdf 文件，其实是可执行的 .exe 程序
+3. [高] 双扩展名伪装：看起来像 .pdf 文件，其实是可执行的 .exe 程序
    文件: 发票.pdf.exe
-   怎么办: 不要双击打开；这多半是伪装成文档/图片的病毒
+   修复建议: 不要双击打开；这多半是伪装成文档/图片的病毒
 
-4. [注意] 包里还套着一个压缩包，里面的内容这次没检查到
+4. [警告] 包里还套着一个压缩包，里面的内容这次没检查到
    文件: inner.zip
-   怎么办: 解压后对里面的包再跑一次 unpackvet check
+   修复建议: 解压后对里面的包再跑一次 unpackvet check
 
 （unpackvet 只读检查结构，没有解压、没有写任何文件；ok 不等于安全。）
 $ echo $?
@@ -134,7 +136,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -205,7 +207,7 @@ unpackvet check examples/evil.zip --json
   超过 64 KiB 的包会被拒绝（退出码 `2`）。不支持分卷 ZIP。
 - **终端注入会报、但不清洗：** 含控制字符的文件名触发
   `CONTROL_CHARS`（high），但人类报告仍原样打印条目名；脚本里请用 `--json`。
-- **演示页是简化版**（只查 ZIP 中央目录），严重级可能与 CLI 不同。
+- **演示页是简化版**（只查 ZIP 中央目录），严重级可能与 CLI 不同；中文默认，可切换 English。
 
 ## 把 unpackvet 当 agent / CI 门禁
 

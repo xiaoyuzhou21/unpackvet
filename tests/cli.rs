@@ -8,14 +8,44 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Default test locale is Chinese, so the long-standing Chinese
+/// assertions keep exercising the zh interface. Language tests pass
+/// explicit env instead (`Some(..)` clears all locale variables first).
+fn apply_locale(cmd: &mut Command, envs: Option<&[(&str, &str)]>) {
+    match envs {
+        None => {
+            cmd.env("LC_ALL", "zh_CN.UTF-8");
+        }
+        Some(pairs) => {
+            cmd.env_remove("LC_ALL")
+                .env_remove("LC_MESSAGES")
+                .env_remove("LANG");
+            for (k, v) in pairs {
+                cmd.env(k, v);
+            }
+        }
+    }
+}
+
 fn run_unpackvet(file_name: &str, bytes: &[u8], extra_args: &[&str]) -> (i32, String, String) {
+    run_unpackvet_env(file_name, bytes, extra_args, None)
+}
+
+fn run_unpackvet_env(
+    file_name: &str,
+    bytes: &[u8],
+    extra_args: &[&str],
+    envs: Option<&[(&str, &str)]>,
+) -> (i32, String, String) {
     let n = SEQ.fetch_add(1, Ordering::SeqCst);
     let dir: PathBuf =
         std::env::temp_dir().join(format!("unpackvet-test-{}-{n}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join(file_name);
     fs::write(&path, bytes).unwrap();
-    let out: Output = Command::new(env!("CARGO_BIN_EXE_unpackvet"))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_unpackvet"));
+    apply_locale(&mut cmd, envs);
+    let out: Output = cmd
         .arg("check")
         .arg(&path)
         .args(extra_args)
@@ -30,10 +60,13 @@ fn run_unpackvet(file_name: &str, bytes: &[u8], extra_args: &[&str]) -> (i32, St
 }
 
 fn run_args(args: &[&str]) -> (i32, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_unpackvet"))
-        .args(args)
-        .output()
-        .unwrap();
+    run_args_env(args, None)
+}
+
+fn run_args_env(args: &[&str], envs: Option<&[(&str, &str)]>) -> (i32, String, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_unpackvet"));
+    apply_locale(&mut cmd, envs);
+    let out = cmd.args(args).output().unwrap();
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -629,4 +662,185 @@ fn cli_help_version_usage() {
 
     let (code, _, _) = run_args(&["check", "x.zip", "--max-ratio", "abc"]);
     assert_eq!(code, 2);
+}
+
+// ---------------------------------------------------------------------------
+// 界面语言：--lang 显式优先 + locale 跟随（LC_ALL > LC_MESSAGES > LANG）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn lang_help_zh_en_any_position() {
+    for args in [
+        &["--lang", "zh", "--help"][..],
+        &["--help", "--lang", "zh"][..],
+        &["check", "--help", "--lang=zh"][..],
+        &["--lang=zh-CN", "--help"][..],
+    ] {
+        let (code, stdout, _) = run_args_env(args, Some(&[("LANG", "en_US.UTF-8")]));
+        assert_eq!(code, 0, "{args:?}: {stdout}");
+        assert!(stdout.contains("用法"), "{args:?}: {stdout}");
+        assert!(stdout.contains("解压前体检"), "{args:?}: {stdout}");
+        assert!(stdout.contains("--lang zh|en"), "{args:?}: {stdout}");
+        assert!(stdout.contains("严重"), "{args:?}: {stdout}");
+        assert!(!stdout.contains("USAGE"), "{args:?}: {stdout}");
+    }
+    for args in [
+        &["--lang", "en", "--help"][..],
+        &["--help", "--lang=en"][..],
+    ] {
+        let (code, stdout, _) = run_args_env(args, Some(&[("LANG", "zh_CN.UTF-8")]));
+        assert_eq!(code, 0, "{args:?}: {stdout}");
+        assert!(stdout.contains("USAGE"), "{args:?}: {stdout}");
+        assert!(
+            stdout.contains("ok does not mean safe"),
+            "{args:?}: {stdout}"
+        );
+        assert!(!stdout.contains("用法"), "{args:?}: {stdout}");
+    }
+    // 非法 --lang：退出码 2，错误随 locale。
+    let (code, _, stderr) = run_args_env(&["--lang", "fr", "--help"], Some(&[]));
+    assert_eq!(code, 2);
+    assert!(stderr.contains("--lang expects zh or en"), "{stderr}");
+    let (code, _, stderr) = run_args_env(&["--lang"], Some(&[("LANG", "zh_CN.UTF-8")]));
+    assert_eq!(code, 2);
+    assert!(stderr.contains("--lang 只接受 zh 或 en"), "{stderr}");
+}
+
+#[test]
+fn lang_locale_follow_and_precedence() {
+    let zh_cases: &[&[(&str, &str)]] = &[
+        &[("LANG", "zh_CN.UTF-8")],
+        &[("LC_MESSAGES", "zh_TW.UTF-8"), ("LANG", "en_US.UTF-8")],
+        &[("LC_ALL", "zh_CN.UTF-8"), ("LANG", "en_US.UTF-8")],
+        &[("LC_ALL", ""), ("LANG", "zh_CN.UTF-8")],
+    ];
+    for envs in zh_cases {
+        let (code, stdout, _) = run_args_env(&["--help"], Some(envs));
+        assert_eq!(code, 0);
+        assert!(stdout.contains("用法"), "{envs:?}: {stdout}");
+    }
+    let en_cases: &[&[(&str, &str)]] = &[
+        &[("LANG", "en_US.UTF-8")],
+        &[("LC_ALL", "en_US.UTF-8"), ("LANG", "zh_CN.UTF-8")],
+        &[("LANG", "C.UTF-8")],
+        &[],
+    ];
+    for envs in en_cases {
+        let (code, stdout, _) = run_args_env(&["--help"], Some(envs));
+        assert_eq!(code, 0);
+        assert!(stdout.contains("USAGE"), "{envs:?}: {stdout}");
+        assert!(!stdout.contains("用法"), "{envs:?}: {stdout}");
+    }
+}
+
+#[test]
+fn lang_report_errors_and_terms_bilingual() {
+    // critical（穿越）+ warn（嵌套包）同包：术语 严重/警告/修复建议。
+    let bytes = build_zip(&[z("../evil.txt", b"x"), z("inner.zip", b"PK")]);
+    let (code, stdout, _) = run_unpackvet_env(
+        "evil.zip",
+        &bytes,
+        &["--lang", "zh"],
+        Some(&[("LANG", "en_US.UTF-8")]),
+    );
+    assert_eq!(code, 1, "{stdout}");
+    for needle in [
+        "未通过",
+        "先别解压",
+        "[严重]",
+        "[警告]",
+        "修复建议",
+        "体检报告",
+    ] {
+        assert!(stdout.contains(needle), "zh 缺 {needle}: {stdout}");
+    }
+    assert!(!stdout.contains("严重危险"), "旧术语残留: {stdout}");
+    assert!(!stdout.contains("[注意]"), "旧术语残留: {stdout}");
+
+    let (code, stdout, _) = run_unpackvet_env(
+        "evil.zip",
+        &bytes,
+        &["--lang", "en"],
+        Some(&[("LANG", "zh_CN.UTF-8")]),
+    );
+    assert_eq!(code, 1, "{stdout}");
+    for needle in [
+        "BLOCK",
+        "[critical]",
+        "[warn]",
+        "Fix:",
+        "ok does not mean safe",
+    ] {
+        assert!(stdout.contains(needle), "en 缺 {needle}: {stdout}");
+    }
+    assert!(!stdout.contains("结论"), "en 报告混入中文结论: {stdout}");
+
+    // 通过结论：ok ≠ 安全口径双语保留。
+    let bytes = build_zip(&[z("readme.txt", b"hello")]);
+    let (code, stdout, _) = run_unpackvet("ok.zip", &bytes, &["--lang", "zh"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("通过体检"), "{stdout}");
+    assert!(stdout.contains("ok 不等于安全"), "{stdout}");
+    let (code, stdout, _) = run_unpackvet("ok.zip", &bytes, &["--lang", "en"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("PASS"), "{stdout}");
+    assert!(stdout.contains("ok does not mean safe"), "{stdout}");
+
+    // 错误双语：未知选项 / 文件打不开 / 不支持格式。
+    let (code, _, stderr) = run_args_env(&["check", "x.zip", "--bogus", "--lang", "en"], Some(&[]));
+    assert_eq!(code, 2);
+    assert!(stderr.contains("usage error"), "{stderr}");
+    assert!(stderr.contains("unknown option"), "{stderr}");
+    let (code, _, stderr) = run_args(&["check", "x.zip", "--bogus"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("用法错误"), "{stderr}");
+
+    let (code, _, stderr) = run_args_env(
+        &["check", "/nonexistent/nope.zip", "--lang", "en"],
+        Some(&[]),
+    );
+    assert_eq!(code, 2);
+    assert!(stderr.contains("cannot check"), "{stderr}");
+    assert!(stderr.contains("cannot open this file"), "{stderr}");
+
+    let (code, stdout, _) = run_unpackvet_env(
+        "x.rar",
+        &[0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00],
+        &["--lang", "en"],
+        Some(&[]),
+    );
+    assert_eq!(code, 2, "{stdout}");
+    assert!(stdout.contains("unsupported format"), "{stdout}");
+    assert!(stdout.contains("[high]"), "{stdout}");
+}
+
+#[test]
+fn lang_json_keys_english_values_follow() {
+    let bytes = build_zip(&[z("../evil.txt", b"x")]);
+    for (lang, msg_needle) in [
+        ("zh", "文件名里带 ../"),
+        ("en", "the entry name contains ../"),
+    ] {
+        let (code, stdout, _) =
+            run_unpackvet_env("evil.zip", &bytes, &["--json", "--lang", lang], Some(&[]));
+        assert_eq!(code, 1, "{stdout}");
+        // 字段名与机读值（severity/code/verdict）恒英文。
+        for key in [
+            "\"tool\":\"unpackvet\"",
+            "\"version\":",
+            "\"file\":",
+            "\"format\":\"zip\"",
+            "\"entries\":1",
+            "\"verdict\":\"block\"",
+            "\"findings\":[",
+            "\"severity\":\"critical\"",
+            "\"code\":\"PATH_TRAVERSAL\"",
+            "\"entry\":",
+            "\"message\":",
+            "\"suggestion\":",
+        ] {
+            assert!(stdout.contains(key), "{lang} 缺 {key}: {stdout}");
+        }
+        assert!(stdout.contains(msg_needle), "{lang}: {stdout}");
+    }
 }

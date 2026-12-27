@@ -10,6 +10,38 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.1.2] — 2026-12-28
+
+### Added
+
+- Bilingual interface: `--lang zh|en` (explicit, any position,
+  including `--help` and errors) wins; without it the locale decides
+  (`LC_ALL` > `LC_MESSAGES` > `LANG`, first non-empty value;
+  containing `zh` means Chinese, otherwise English). Help, the human
+  report, all finding messages/suggestions and all errors are fully
+  bilingual. Previously the interface was Chinese-only; Chinese-locale
+  users still get Chinese by default.
+- Demo page: Chinese by default with an English toggle (static text,
+  findings, verdict and errors all switch; the last report
+  re-renders in the new language).
+- Release notes are now bilingual, Chinese first, generated from a
+  bilingual workflow template; existing release notes updated too.
+  Repository description was already bilingual, Chinese first.
+
+### Changed
+
+- Chinese severity/verdict terms unified with the vet family:
+  警告 (warn) / 高 (high) / 严重 (critical), verdicts 通过 / 警告 /
+  未通过, 修复建议 for suggestions (previously 注意/危险/严重危险/怎么办).
+  The ok ≠ 安全 / "ok does not mean safe" wording is kept in both
+  languages.
+- JSON field names and machine values (`severity`, `code`,
+  `verdict`, exit codes) are unchanged and stay English; JSON
+  `message`/`suggestion` values now follow the selected language
+  (previously always Chinese).
+- Language tests added (help/report/errors in zh and en, locale
+  precedence, JSON keys unchanged): 24 CLI tests + 3 unit tests.
+
 ## [0.1.1] — 2026-12-27
 
 ### Added

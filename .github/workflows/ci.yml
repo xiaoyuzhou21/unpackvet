@@ -109,6 +109,17 @@ jobs:
           "$bin" check examples/link.tar > /dev/null; test $? -eq 1
           set -e
           "$bin" check examples/normal.zip --json | grep -q '"verdict":"ok"'
+          # Bilingual interface smoke (avoid matching UTF-8 with BSD grep
+          # under the C locale: assert the English headings are gone).
+          "$bin" --help --lang en | grep -q 'USAGE'
+          "$bin" --help --lang zh > help-zh.txt
+          ! grep -q 'USAGE' help-zh.txt
+          LANG=zh_CN.UTF-8 "$bin" --help > help-locale.txt
+          ! grep -q 'USAGE' help-locale.txt
+          LC_ALL=en_US.UTF-8 LANG=zh_CN.UTF-8 "$bin" --help | grep -q 'USAGE'
+          "$bin" check examples/normal.zip --lang en | grep -q 'PASS'
+          "$bin" check examples/normal.zip --lang zh > report-zh.txt
+          ! grep -q 'PASS' report-zh.txt
 
       - name: Stage asset
         shell: bash
@@ -146,11 +157,45 @@ jobs:
           cp demo/index.html dist/unpackvet-demo.html
           cd dist && sha256sum unpackvet-* > SHA256SUMS.txt && cat SHA256SUMS.txt && ls -l
 
-      - name: Publish GitHub Release
+      - name: Publish GitHub Release (bilingual, Chinese first)
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          cat > release-notes.md <<'EOF'
+          ## 中文
+
+          **解压前先体检。** 只读检查 ZIP 与未压缩 TAR：路径穿越（Zip-Slip）、链接逃逸、解压炸弹比例、双扩展名伪装、RTLO 双向文本伪装、控制字符，以及没标 UTF-8 的 GBK 中文文件名乱码（带解码预览）。约 550 KiB，JSON + 退出码供 agent/CI 做门禁。不是解压器、不是杀毒软件——**ok ≠ 安全**。
+
+          本版更新：界面双语。`--lang zh|en` 显式优先（任意位置，含 `--help` 与报错），未指定时跟随 locale（`LC_ALL` > `LC_MESSAGES` > `LANG`，含 `zh` 为中文，否则英文），中文用户默认中文；help/体检报告/错误全覆盖双语，JSON 字段名保持英文、值随语言。中文术语统一为体检/警告/高/严重/通过/修复建议。离线演示页中文默认、可切换 English。Release 说明改为双语中文在前。
+
+          ## 下载
+
+          | 平台 | 资产 |
+          | --- | --- |
+          | Linux x86_64 | `unpackvet-linux-x86_64` |
+          | macOS arm64（Apple Silicon） | `unpackvet-macos-arm64` |
+          | macOS x86_64（Intel） | `unpackvet-macos-x86_64` |
+          | Windows x86_64 | `unpackvet-windows-x86_64.exe` |
+          | 离线演示页（中文默认，可切换 English） | `unpackvet-demo.html` |
+          | 校验和 | `SHA256SUMS.txt` |
+
+          用 `sha256sum -c SHA256SUMS.txt` 校验下载（macOS：`shasum -a 256 -c SHA256SUMS.txt`），Linux/macOS 上再 `chmod +x` 二进制。本版无 Linux arm64 构建。也可以从源码构建：`git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`（尚未发布到 crates.io）。
+
+          ZIP 检查只读中央目录的声明值；压缩 TAR / RAR / 7z 会明确报不支持（退出码 2），绝不悄悄放行。详见 README「限制」。
+
+          ## English
+
+          **Vet an archive before you extract it.** Read-only pre-extraction checker for ZIP and uncompressed TAR: path traversal (Zip-Slip), escaping symlinks/hardlinks, decompression-bomb ratios, double-extension disguises, RTLO filename spoofing, control characters, and GBK Chinese filename mojibake with a decoded preview. ~550 KiB, JSON + exit codes so agents/CI can gate on it. Not an extractor, not antivirus — **ok ≠ safe**.
+
+          What's new: bilingual interface. `--lang zh|en` wins (any position, including `--help` and errors); without it the locale decides (`LC_ALL` > `LC_MESSAGES` > `LANG`; containing `zh` means Chinese, otherwise English), so Chinese-locale users get Chinese by default. Help, reports and errors are fully bilingual; JSON field names stay English and values follow the language. The offline demo page is Chinese by default with an English toggle. Release notes are now bilingual, Chinese first.
+
+          Downloads: see the table above （下载）. Verify with `sha256sum -c SHA256SUMS.txt`, then `chmod +x` the binary on Linux/macOS. No Linux arm64 build in this release. Or build from source: `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked` (not yet on crates.io).
+
+          ZIP checking reads only the central directory's declared values; compressed TAR / RAR / 7z are reported as unsupported (exit 2), never silently passed. See README Limitations.
+
+          Companion tools / 同系列工具：[pipefit](https://github.com/xiaoyuzhou21/pipefit) · [allowvet](https://github.com/xiaoyuzhou21/allowvet) · [svgvet](https://github.com/xiaoyuzhou21/svgvet) · [sendvet](https://github.com/xiaoyuzhou21/sendvet) · [enclofit](https://github.com/xiaoyuzhou21/enclofit)
+          EOF
           gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "unpackvet $GITHUB_REF_NAME" \
-            --notes "Pre-extraction archive checker for ZIP and uncompressed TAR. Binaries for Linux x86_64, macOS arm64/x86_64, Windows x86_64, plus offline Chinese demo page and SHA256 sums. Not yet on crates.io. ZIP checking reads only the central directory's declared values; ok does not mean safe — see README Limitations."
+            --title "unpackvet $GITHUB_REF_NAME — 解压前先体检 / Vet archives before extracting" \
+            --notes-file release-notes.md

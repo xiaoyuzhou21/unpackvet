@@ -17,4 +17,7 @@
 - If the platform has no prebuilt binary, say so plainly and link the
   Releases page; do not claim success. Building from source needs Rust:
   `cargo build --release` in a clone of the repo.
+- Language: interface is bilingual — `--lang zh|en` (explicit wins;
+  otherwise locale LC_ALL > LC_MESSAGES > LANG, zh means Chinese).
+  JSON field names stay English.
 - Docs: README.md (English), README.zh-CN.md (简体中文).
