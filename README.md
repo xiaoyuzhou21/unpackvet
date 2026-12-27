@@ -41,7 +41,7 @@ unpackvet replaces exactly one slice of the archive workflow: the
 
 ## Status
 
-v0.1.1. Binary size: 563,064 bytes (~550 KiB), measured on a Linux
+v0.1.1. Binary size: 563,048 bytes (~550 KiB), the v0.1.1 Linux
 x86_64 release build, stripped (2026-12-27). Other platforms will
 differ; we won't quote a number we haven't measured.
 
