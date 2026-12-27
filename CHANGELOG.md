@@ -10,6 +10,25 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.1.1] — 2026-12-27
+
+### Added
+
+- `BIDI_SPOOF` check (`high`): entry names containing bidirectional
+  text controls (U+202A–U+202E, U+2066–U+2069) — the RTLO trick
+  that makes `photo<U+202E>gpj.exe` display with a fake extension.
+  Direction marks U+200E/U+200F are not flagged; they are normal in
+  RTL-language filenames.
+- `CONTROL_CHARS` check (`high`): entry names containing control
+  characters (e.g. ESC) — terminal-escape injection when listed, and
+  an illegal/odd name after extraction. Names are still printed
+  as-is in the human report (flagged, not sanitised); prefer
+  `--json` in scripts.
+- 1 new CLI test (20 total) covering both checks plus the
+  U+200F no-false-positive case.
+- Binary size re-measured on a Linux x86_64 release build, stripped:
+  563,064 bytes (~550 KiB).
+
 ## [0.1.0] — 2026-12-26
 
 First public release. Scope is deliberately narrow: pre-extraction

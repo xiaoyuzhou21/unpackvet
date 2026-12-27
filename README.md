@@ -8,7 +8,7 @@
 [![Release](https://img.shields.io/github/v/release/xiaoyuzhou21/unpackvet)](https://github.com/xiaoyuzhou21/unpackvet/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**~549 KiB · read-only · ZIP + uncompressed TAR · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**~550 KiB · read-only · ZIP + uncompressed TAR · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
 `unpackvet` is a small, read-only pre-extraction checker for ZIP and
 uncompressed TAR archives. It inspects archive metadata — entry names,
@@ -41,8 +41,8 @@ unpackvet replaces exactly one slice of the archive workflow: the
 
 ## Status
 
-v0.1.0. Binary size: 562,432 bytes (~549 KiB), measured on a Linux
-x86_64 release build, stripped (2026-12-26). Other platforms will
+v0.1.1. Binary size: 563,064 bytes (~550 KiB), measured on a Linux
+x86_64 release build, stripped (2026-12-27). Other platforms will
 differ; we won't quote a number we haven't measured.
 
 ## Install
@@ -125,7 +125,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -182,6 +182,8 @@ Field notes:
 | `NESTED_ARCHIVE`           | warn     | Entry is itself an archive; check it recursively before extracting it.          |
 | `DUPLICATE_ENTRY`          | warn     | The same entry path appears more than once; later copies silently overwrite earlier ones. |
 | `WINDOWS_RESERVED`         | warn     | Name is a Windows reserved device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`), contains Windows-illegal characters, or ends in a space/dot Windows will strip. |
+| `BIDI_SPOOF`               | high     | Name contains bidirectional-text controls (U+202A–U+202E, U+2066–U+2069, e.g. RTLO) that can visually swap the displayed extension. Direction marks U+200E/U+200F are not flagged — they are normal in RTL-language filenames. |
+| `CONTROL_CHARS`            | high     | Name contains control characters (e.g. ESC) — terminal-escape injection when listed, and an illegal/odd name after extraction. |
 | `ENCODING_LEGACY`          | warn     | ZIP entry name is non-ASCII without the UTF-8 flag; unpackvet decodes it as GBK and shows the result as `entry`/`preview`. A correctly-encoded UTF-8 name that merely lacks the flag will also be flagged — that is a known false-positive shape. |
 
 ## Limitations (read this before trusting a verdict)
@@ -196,9 +198,9 @@ Field notes:
 - **Hard limits:** archives over 2 GiB, over 1,000,000 entries, or
   with a filename/link target over 64 KiB are refused (exit `2`).
   Multi-disk (split) ZIPs are not supported.
-- **Terminal injection is not sanitised:** entry names are printed
-  as-is in the human report; a malicious name could contain terminal
-  escape sequences. Prefer `--json` in scripts.
+- **Terminal injection is flagged, not sanitised:** names containing
+  control characters trip `CONTROL_CHARS` (high), but entry names are
+  still printed as-is in the human report. Prefer `--json` in scripts.
 - **The demo page is a simplified subset** of the CLI rules (ZIP
   central directory only) and its severities may differ from the CLI.
 

@@ -51,7 +51,7 @@ and do not extract first and check later.
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "file": "downloads.zip",
   "format": "zip",
   "entries": 128,
@@ -103,6 +103,8 @@ and do not extract first and check later.
 | `DUPLICATE_ENTRY` | warn | Warn; later entries silently overwrite earlier ones. |
 | `WINDOWS_RESERVED` | warn | Warn; extraction on Windows will fail or rename. |
 | `ENCODING_LEGACY` | warn | Show `preview`; ask/confirm filename encoding for extraction. |
+| `BIDI_SPOOF` | high | Block; displayed name/extension may be visually swapped (RTLO). |
+| `CONTROL_CHARS` | high | Block; control characters in name (terminal injection). |
 
 ## Nested archives
 

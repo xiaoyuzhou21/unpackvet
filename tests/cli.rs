@@ -385,6 +385,27 @@ fn double_extension_and_executable() {
 }
 
 #[test]
+fn bidi_spoof_and_control_chars_blocked() {
+    // U+202E 让 "photo<RTLO>gpj.exe" 显示成假扩展名。
+    let bytes = build_zip(&[z("photo\u{202e}gpj.exe", b"MZ")]);
+    let (code, stdout, _) = run_unpackvet("rtlo.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"code\":\"BIDI_SPOOF\""), "{stdout}");
+
+    // ESC 控制字符：终端注入。
+    let bytes = build_zip(&[z("evil\u{1b}[31m.txt", b"x")]);
+    let (code, stdout, _) = run_unpackvet("esc.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"code\":\"CONTROL_CHARS\""), "{stdout}");
+
+    // U+200F 方向标记在 RTL 语言文件名里正常，不应误报。
+    let bytes = build_zip(&[z("report\u{200f}.txt", b"x")]);
+    let (code, stdout, _) = run_unpackvet("rtl.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(!stdout.contains("BIDI_SPOOF"), "{stdout}");
+}
+
+#[test]
 fn bomb_ratio_and_max_ratio_flag() {
     // 中央目录声称 1 KiB → 20 MiB，膨胀约 20480 倍。
     let mut e = z("big.bin", &[0u8; 1024]);

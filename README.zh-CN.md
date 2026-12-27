@@ -8,7 +8,7 @@
 [![Release](https://img.shields.io/github/v/release/xiaoyuzhou21/unpackvet)](https://github.com/xiaoyuzhou21/unpackvet/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**约 549 KiB · 只读 · ZIP + 未压缩 TAR · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**约 550 KiB · 只读 · ZIP + 未压缩 TAR · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
 `unpackvet` 是一个小巧、只读的解压前检查工具，面向 ZIP 和**未压缩的**
 TAR 压缩包。它只检查压缩包的元数据——条目名、链接、声明的大小与
@@ -35,7 +35,7 @@ unpackvet 只替代压缩包工作流中的一个切片：**解压前检查**。
 
 ## 状态
 
-v0.1.0。二进制体积：562,432 字节（约 549 KiB），2026-12-26 在
+v0.1.1。二进制体积：563,064 字节（约 550 KiB），2026-12-27 在
 Linux x86_64 上 release 构建并 strip 后实测；其他平台会有差异，
 没实测过的数字我们不报。
 
@@ -114,7 +114,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -170,6 +170,8 @@ unpackvet check examples/evil.zip --json
 | `NESTED_ARCHIVE`           | warn   | 条目本身是压缩包；解压它之前应递归检查。                                 |
 | `DUPLICATE_ENTRY`          | warn   | 同一条目路径出现多次，后者会静默覆盖前者。                               |
 | `WINDOWS_RESERVED`         | warn   | 文件名是 Windows 保留设备名（`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`）、含 Windows 非法字符，或以 Windows 会剥掉的空格/点结尾。 |
+| `BIDI_SPOOF`               | high   | 文件名含双向文本控制符（U+202A–U+202E、U+2066–U+2069，如 RTLO），能把显示的扩展名视觉调换。方向标记 U+200E/U+200F 不报——在 RTL 语言文件名里是正常用法。 |
+| `CONTROL_CHARS`            | high   | 文件名含控制字符（如 ESC）——在终端列出时可注入转义序列，解压后也是非法/怪异名字。 |
 | `ENCODING_LEGACY`          | warn   | ZIP 条目名非 ASCII 且没标 UTF-8；unpackvet 按 GBK 解码并以 `entry`/`preview` 展示。合法 UTF-8 名只是漏标也会被报——这是已知误报形态。 |
 
 ## 限制（相信结论前先读）
@@ -181,8 +183,8 @@ unpackvet check examples/evil.zip --json
   意图没问题。
 - **硬上限：** 超过 2 GiB、超过 1,000,000 个条目、文件名/链接目标
   超过 64 KiB 的包会被拒绝（退出码 `2`）。不支持分卷 ZIP。
-- **终端注入未防：** 人类报告原样打印条目名，恶意文件名可能含终端
-  转义序列；脚本里请用 `--json`。
+- **终端注入会报、但不清洗：** 含控制字符的文件名触发
+  `CONTROL_CHARS`（high），但人类报告仍原样打印条目名；脚本里请用 `--json`。
 - **演示页是简化版**（只查 ZIP 中央目录），严重级可能与 CLI 不同。
 
 ## 把 unpackvet 当 agent / CI 门禁

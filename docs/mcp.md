@@ -95,7 +95,7 @@ README's checks table (`PATH_TRAVERSAL`, `ABSOLUTE_PATH`,
 `BOMB_RATIO`, `LONG_PATH`, `UNSUPPORTED_FORMAT`, `ENCRYPTED`,
 `DOUBLE_EXTENSION`, `EXECUTABLE`, `NESTED_ARCHIVE`,
 `CASE_COLLISION`, `DUPLICATE_ENTRY`, `WINDOWS_RESERVED`,
-`ENCODING_LEGACY`). `preview` is present only when a decoded entry
+`BIDI_SPOOF`, `CONTROL_CHARS`, `ENCODING_LEGACY`). `preview` is present only when a decoded entry
 name can be offered (mainly `ENCODING_LEGACY`).
 
 ### Verdict / exit-code correspondence
@@ -123,7 +123,7 @@ Example result content (the `verdict: "block"` case):
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "file": "/home/user/Downloads/downloads.zip",
   "format": "zip",
   "entries": 128,
