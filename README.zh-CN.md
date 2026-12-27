@@ -20,6 +20,26 @@ GBK 中文编码的文件名（并给出解码后的预览名）。
 它为「当门禁」而设计：人可以在解压下载文件前先跑一遍；AI agent 或
 CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入解压步骤。
 
+## 安装（一键 / 让 AI 装 / 手动）
+
+macOS / Linux 一行搞定（自动识别系统、校验 SHA256、装到 `~/.local/bin`，不用 sudo）：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/unpackvet/main/install.sh | sh
+```
+
+Windows PowerShell：
+
+```powershell
+irm https://raw.githubusercontent.com/xiaoyuzhou21/unpackvet/main/install.ps1 | iex
+```
+
+> 不放心 `curl | sh` 很正常：脚本很短，先打开 [install.sh](install.sh) 看完再跑，或者到 [Releases](https://github.com/xiaoyuzhou21/unpackvet/releases) 手动下载对应系统的包并核对 `SHA256SUMS.txt`。装好后运行 `unpackvet --version` 验证。
+
+**让 AI 帮你装**——把这一句话复制给你的 AI agent：
+
+> 请帮我安装 unpackvet：从 https://github.com/xiaoyuzhou21/unpackvet 的最新 Release 下载适合我系统的版本，校验 SHA256，装到 PATH 并运行 `unpackvet --version` 验证，装好告诉我怎么用（一句话：解压前先体检压缩包：`unpackvet <文件.zip>`）。
+
 ## unpackvet 是什么——以及不是什么
 
 unpackvet 只替代压缩包工作流中的一个切片：**解压前检查**。说清楚：

@@ -1,0 +1,20 @@
+# unpackvet
+
+> Agent-readable install instructions. inspect an archive before extracting it: `unpackvet <file.zip>`
+> 中文：解压前先体检压缩包：`unpackvet <文件.zip>`
+
+## Install for a human on this machine
+
+- macOS/Linux: `curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/unpackvet/main/install.sh | sh`
+  (detects OS/arch, downloads latest Release asset from
+  https://github.com/xiaoyuzhou21/unpackvet/releases, verifies SHA256
+  against SHA256SUMS.txt, installs to ~/.local/bin, prints version)
+- Windows PowerShell: `irm https://raw.githubusercontent.com/xiaoyuzhou21/unpackvet/main/install.ps1 | iex`
+  (installs to %LOCALAPPDATA%\Programs\unpackvet, adds user PATH)
+- Manual: download the asset matching the OS/arch from the latest
+  Release, verify SHA256SUMS.txt, unpack, put the `unpackvet` binary on PATH.
+- Verify: `unpackvet --version` must exit 0 and print a version.
+- If the platform has no prebuilt binary, say so plainly and link the
+  Releases page; do not claim success. Building from source needs Rust:
+  `cargo build --release` in a clone of the repo.
+- Docs: README.md (English), README.zh-CN.md (简体中文).

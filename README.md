@@ -23,6 +23,26 @@ It is built to be used as a gate: a human runs it before extracting a
 download, and an AI agent or CI job runs it with `--json` and obeys the
 exit code before any extraction step.
 
+## Install (one line / let your AI do it / manual)
+
+macOS / Linux, one line (detects OS/arch, verifies SHA256, installs to `~/.local/bin`, no sudo):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/xiaoyuzhou21/unpackvet/main/install.sh | sh
+```
+
+Windows PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/xiaoyuzhou21/unpackvet/main/install.ps1 | iex
+```
+
+> Wary of `curl | sh`? Fair. The script is short — read [install.sh](install.sh) first, or grab the package for your OS from [Releases](https://github.com/xiaoyuzhou21/unpackvet/releases) and check it against `SHA256SUMS.txt`. Verify with `unpackvet --version`.
+
+**Let your AI install it** — paste this one sentence to your AI agent:
+
+> Please install unpackvet for me: download the build for my OS from the latest Release at https://github.com/xiaoyuzhou21/unpackvet, verify its SHA256, put it on my PATH, run `unpackvet --version` to verify, then tell me how to use it (in one line: inspect an archive before extracting it: `unpackvet <file.zip>`).
+
 ## What unpackvet is — and is not
 
 unpackvet replaces exactly one slice of the archive workflow: the
