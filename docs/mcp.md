@@ -46,14 +46,14 @@ unpackvet mcp --lang en  # English descriptions
 
 | 参数 | 类型 | 说明 |
 | --- | --- | --- |
-| `path` | string，必填 | 要体检的压缩包路径（ZIP 或未压缩 TAR；压缩 TAR/RAR/7z 不支持，见下） |
+| `path` | string，必填 | 要体检的压缩包路径（ZIP、未压缩 TAR 或单文件 gzip；`.tar.gz`/RAR/7z 不支持，见下） |
 | `max_ratio` | number，可选 | 未压缩:压缩比例超过此值报 `BOMB_RATIO`，默认 100，与 CLI 相同 |
 
 未知参数、缺 `path`、`max_ratio` 非正数都会以 `isError: true`
 返回，不会悄悄忽略。
 
 输出即 CLI JSON 报告：`tool`、`version`、`file`、`format`
-（`zip`/`tar`/`unsupported`/`unknown`）、`entries`、
+（`zip`/`tar`/`gzip`/`unsupported`/`unknown`）、`entries`、
 `total_uncompressed`、`total_compressed`、`verdict`
 （`ok`/`warn`/`block`）、`findings[]`（`severity`/`code`/`entry`/
 `message`/`suggestion`，可选 `preview`）。工具的 `outputSchema`
@@ -118,14 +118,14 @@ Input:
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
-| `path` | string, required | Archive to check (ZIP or uncompressed TAR; compressed TAR/RAR/7z unsupported) |
+| `path` | string, required | Archive to check (ZIP, uncompressed TAR, or single-file gzip; `.tar.gz`/RAR/7z unsupported) |
 | `max_ratio` | number, optional | Flag `BOMB_RATIO` above this uncompressed:compressed ratio; default 100, as in the CLI |
 
 Unknown arguments, a missing `path`, or a non-positive
 `max_ratio` return `isError: true` — never silently ignored.
 
 The output is the CLI JSON report: `tool`, `version`, `file`,
-`format` (`zip`/`tar`/`unsupported`/`unknown`), `entries`,
+`format` (`zip`/`tar`/`gzip`/`unsupported`/`unknown`), `entries`,
 `total_uncompressed`, `total_compressed`, `verdict`
 (`ok`/`warn`/`block`), and `findings[]`
 (`severity`/`code`/`entry`/`message`/`suggestion`, optional

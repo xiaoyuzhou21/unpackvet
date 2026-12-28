@@ -10,7 +10,7 @@
 [![Release](https://img.shields.io/github/v/release/xiaoyuzhou21/unpackvet)](https://github.com/xiaoyuzhou21/unpackvet/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**~614 KiB · read-only · ZIP + uncompressed TAR · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**~624 KiB · read-only · ZIP + uncompressed TAR + single-file gzip · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
 `unpackvet` is a small, read-only pre-extraction checker for ZIP and
 uncompressed TAR archives. It inspects archive metadata — entry names,
@@ -28,9 +28,9 @@ exit code before any extraction step.
 
 ## Desktop app (no command line, direct install)
 
-Drag a ZIP/TAR archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, GBK filename mojibake. Never extracts, never modifies the file.
+Drag a ZIP/TAR/gzip archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, GBK filename mojibake. Never extracts, never modifies the file.
 
-**[⬇️ Download the desktop app (app-v0.1.4)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/app-v0.1.4)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
+**[⬇️ Download the desktop app (app-v0.1.5)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/app-v0.1.5)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
 
 ## Install (one line / let your AI do it / manual)
 
@@ -62,21 +62,25 @@ unpackvet replaces exactly one slice of the archive workflow: the
 - ❌ **Not antivirus.** It does not scan file contents for malware and
   makes no claim that an archive is "safe" — only that its structure did
   or did not trip the checks below. **ok ≠ safe.**
-- ❌ **ZIP and uncompressed TAR only.** gzip/bzip2/xz/zstd-compressed
-  TAR (`.tar.gz`, `.tgz`, …), RAR and 7z are **not** supported; they are
-  reported as `UNSUPPORTED_FORMAT` with exit code `2`, never silently
-  passed.
+- ❌ **ZIP, uncompressed TAR and single-file gzip only.** Compressed
+  TAR (`.tar.gz`, `.tgz`, `.tar.bz2`, … — the entry list lives inside
+  the compressed data and cannot be seen without decompressing), RAR
+  and 7z are **not** supported; they are reported as
+  `UNSUPPORTED_FORMAT` with exit code `2`, never silently passed.
+  Single-file gzip is vetted at the outer layer only: original name
+  (FNAME) and declared uncompressed size (trailer ISIZE); never
+  decompressed, contents never read.
 - ❌ **Not affiliated with WinRAR or 7-Zip**, or with any other archiver.
 
 ## Status
 
-v0.1.4 — red-team gap fixes: special files (device/FIFO/socket),
-setuid/setgid bits, and write-through-symlink-directory entries
-(all high/blocking); MCP server mode (`unpackvet mcp`, read-only
+v0.1.5 — single-file gzip vetting (header/trailer only; `.tar.gz`
+still honestly unsupported); special-file/setuid/link-through
+red-team checks; MCP server mode (`unpackvet mcp`, read-only
 `check_archive` tool, same checks as the CLI; see
 [docs/mcp.md](docs/mcp.md)); bilingual interface (`--lang zh|en`,
-locale-following by default). Binary size: 628,928 bytes
-(~614 KiB), measured on a local Linux x86_64 release build
+locale-following by default). Binary size: 638,472 bytes
+(~624 KiB), measured on a local Linux x86_64 release build
 (2026-12-28). Other platforms will differ.
 
 ## Install
@@ -166,7 +170,7 @@ unpackvet check examples/evil.zip --json --lang en
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -192,7 +196,7 @@ unpackvet check examples/evil.zip --json --lang en
 
 Field notes:
 
-- `format`: `"zip"`, `"tar"`, `"unsupported"` (recognised but
+- `format`: `"zip"`, `"tar"`, `"gzip"` (single-file gzip), `"unsupported"` (recognised but
   unsupported format, exit `2`), or `"unknown"` (usage/parse error,
   exit `2`, with an extra `error` field).
 - `verdict`: `"ok"` (no `warn` or worse), `"warn"` (only `warn`
@@ -220,7 +224,8 @@ Field notes:
 | `ENCRYPTED`                | high     | Entry is encrypted, so its contents cannot be verified before extraction.       |
 | `DOUBLE_EXTENSION`         | high     | Name disguises its real type, e.g. `invoice.pdf.exe` or `photo.jpg.scr`.        |
 | `CASE_COLLISION`           | high     | Two entries differ only by case (`Readme.md` vs `README.md`) — they collide on case-insensitive filesystems. |
-| `UNSUPPORTED_FORMAT`       | high, exit `2` | gzip/bzip2/xz/zstd/RAR/7z etc. — explicitly reported, never pretended checked. |
+| `UNSUPPORTED_FORMAT`       | high, exit `2` | `.tar.gz`/bzip2/xz/zstd/RAR/7z etc. — explicitly reported, never pretended checked. |
+| `GZIP_INNER_UNKNOWN`       | warn   | Single-file gzip with no original name and unknown inner type; only the outer layer was checked — if the inner file is really a tar, its entries were not checked. |
 | `LONG_PATH`                | warn     | Path over 260 chars or a segment over 255; Windows extraction may fail.          |
 | `EXECUTABLE`               | warn     | Entry is an executable/script type (`.exe`, `.bat`, `.sh`, …) — worth a look, not proof of harm. |
 | `NESTED_ARCHIVE`           | warn     | Entry is itself an archive; check it recursively before extracting it.          |
@@ -232,6 +237,13 @@ Field notes:
 
 ## Limitations (read this before trusting a verdict)
 
+- **gzip checking reads only header/trailer declared values.**
+  Original name from FNAME, uncompressed size from trailer ISIZE
+  (modulo 2^32; multi-member gzip reflects only the last member);
+  never decompressed, CRC not verified. A renamed `.tar.gz` with
+  neither the suffix nor an FNAME exposing `.tar` may be vetted as
+  single-file gzip at the outer layer only — unknown inner type
+  is flagged `GZIP_INNER_UNKNOWN` (warn).
 - **ZIP checking reads only the central directory.** Local file
   headers and data regions are not read, CRCs are not verified, and
   entry sizes/ratios are the *declared* values from the directory —

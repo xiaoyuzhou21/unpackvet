@@ -926,3 +926,78 @@ fn link_through_symlink_dir_blocked() {
     assert_eq!(code, 0, "{stdout}");
     assert!(!stdout.contains("LINK_THROUGH"), "{stdout}");
 }
+
+/// 构造合法 gzip（stored deflate 块），ISIZE 可伪造声明值。
+fn build_gzip(fname: Option<&str>, body: &[u8], claimed_isize: Option<u32>) -> Vec<u8> {
+    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
+    if let Some(name) = fname {
+        out[3] = 0x08; // FNAME
+        out.extend_from_slice(name.as_bytes());
+        out.push(0);
+    }
+    // stored block: BFINAL=1, BTYPE=00 -> 首字节 0x01, LEN, NLEN
+    out.push(0x01);
+    out.extend_from_slice(&(body.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(!(body.len() as u16)).to_le_bytes());
+    out.extend_from_slice(body);
+    out.extend_from_slice(&crc32(body).to_le_bytes());
+    out.extend_from_slice(&claimed_isize.unwrap_or(body.len() as u32).to_le_bytes());
+    out
+}
+
+#[test]
+fn gzip_single_file_vetted_tar_gz_unsupported() {
+    // 正常单文件 gzip：FNAME + ISIZE 体检，ok。
+    let bytes = build_gzip(Some("report.txt"), b"hello gzip world", None);
+    let (code, stdout, _) = run_unpackvet("report.txt.gz", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"format\":\"gzip\""), "{stdout}");
+    assert!(stdout.contains("\"entries\":1"), "{stdout}");
+    assert!(stdout.contains("\"verdict\":\"ok\""), "{stdout}");
+
+    // FNAME 穿越 / 双扩展名伪装照样拦截。
+    let bytes = build_gzip(Some("../../evil.txt"), b"x", None);
+    let (code, stdout, _) = run_unpackvet("evil.gz", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("PATH_TRAVERSAL"), "{stdout}");
+
+    let bytes = build_gzip(Some("invoice.pdf.exe"), b"MZ", None);
+    let (code, stdout, _) = run_unpackvet("invoice.pdf.gz", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("DOUBLE_EXTENSION"), "{stdout}");
+
+    // ISIZE 声明膨胀比像炸弹 -> BOMB_RATIO。
+    let bytes = build_gzip(Some("big.bin"), b"tiny", Some(500 * 1024 * 1024));
+    let (code, stdout, _) = run_unpackvet("big.bin.gz", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("BOMB_RATIO"), "{stdout}");
+
+    // .tar.gz 与 FNAME=.tar：内层条目看不到，诚实不支持 exit 2。
+    let bytes = build_gzip(Some("bundle.tar"), b"tarbytes", None);
+    for name in ["bundle.tar.gz", "bundle.tgz", "renamed.gz"] {
+        let (code, stdout, _) = run_unpackvet(name, &bytes, &["--json"]);
+        assert_eq!(code, 2, "{name}: {stdout}");
+        assert!(stdout.contains("UNSUPPORTED_FORMAT"), "{name}: {stdout}");
+    }
+
+    // 无 FNAME 且内层类型不明：warn 提醒只查了外层，不拦截。
+    let bytes = build_gzip(None, b"mystery", None);
+    let (code, stdout, _) = run_unpackvet("data.gz", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("GZIP_INNER_UNKNOWN"), "{stdout}");
+    assert!(stdout.contains("\"verdict\":\"warn\""), "{stdout}");
+
+    // 无 FNAME 但文件名带扩展名：按该名字体检。
+    let bytes = build_gzip(None, b"hello", None);
+    let (code, stdout, _) = run_unpackvet("notes.txt.gz", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(!stdout.contains("GZIP_INNER_UNKNOWN"), "{stdout}");
+
+    // 截断 / 保留标志位：exit 2，不 panic、不假装 ok。
+    let (code, _, _) = run_unpackvet("short.gz", &[0x1f, 0x8b, 8, 0, 0], &["--json"]);
+    assert_eq!(code, 2);
+    let mut bytes = build_gzip(Some("a.txt"), b"x", None);
+    bytes[3] |= 0x80;
+    let (code, _, _) = run_unpackvet("reserved.gz", &bytes, &["--json"]);
+    assert_eq!(code, 2);
+}

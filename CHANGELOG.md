@@ -10,6 +10,35 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.1.5] — 2026-12-28
+
+### Added
+
+- Single-file gzip vetting, header/trailer only, never
+  decompressed: original name from FNAME (UTF-8 tried first,
+  else ISO-8859-1), declared uncompressed size from trailer
+  ISIZE. The usual name checks apply to the inner name
+  (traversal, double-extension disguise, executables, nested
+  archives, …) and `BOMB_RATIO` uses the declared ISIZE.
+  `format` is `"gzip"`, `entries` is 1. New sample
+  `examples/sample.txt.gz`.
+- `GZIP_INNER_UNKNOWN` (`warn`): no FNAME and the inner type
+  cannot be told from the file name — only the outer layer was
+  checked; if the inner file is really a tar, its entries were
+  not checked. Re-check the inner file after decompressing.
+
+### Notes
+
+- `.tar.gz` / `.tgz` (or an FNAME ending in `.tar`) stays
+  `UNSUPPORTED_FORMAT`, exit 2: the tar entry list lives inside
+  the compressed data and cannot be seen without decompressing.
+  7z/RAR likewise remain unsupported — a safe read-only header
+  parse was evaluated and not shipped rather than pretending.
+- ISIZE is modulo 2^32 and multi-member gzip reflects only the
+  last member; like ZIP central-directory values these are
+  declared values and can lie. CRCs are not verified.
+- 1 new CLI test (38 total).
+
 ## [0.1.4] — 2026-12-28
 
 ### Added

@@ -36,8 +36,8 @@ use crate::{check_path, error_report_json, pick, report_json, Lang, DEFAULT_MAX_
 
 const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MODERN_VERSION: &str = "2026-07-28";
-const INSTRUCTIONS_ZH: &str = "解压前先体检压缩包：check_archive 只读检查 ZIP/未压缩 TAR（路径穿越、链接逃逸、解压炸弹、双扩展名伪装、GBK 乱码等），返回与 CLI --json 相同的报告。verdict 为 block 时不要解压；isError 表示没查成（未知），同样不要解压。ok 不等于安全。服务器没有解压/写入/执行工具。";
-const INSTRUCTIONS_EN: &str = "Vet an archive before extracting it: check_archive read-only checks ZIP / uncompressed TAR (path traversal, escaping links, decompression bombs, double-extension disguises, GBK mojibake, …) and returns the same report as the CLI --json. On verdict block, do not extract; isError means unchecked (unknown) — also do not extract. ok does not mean safe. The server has no extract/write/execute tool.";
+const INSTRUCTIONS_ZH: &str = "解压前先体检压缩包：check_archive 只读检查 ZIP/未压缩 TAR/单文件 gzip（路径穿越、链接逃逸、解压炸弹、双扩展名伪装、GBK 乱码等），返回与 CLI --json 相同的报告。verdict 为 block 时不要解压；isError 表示没查成（未知），同样不要解压。ok 不等于安全。服务器没有解压/写入/执行工具。";
+const INSTRUCTIONS_EN: &str = "Vet an archive before extracting it: check_archive read-only checks ZIP / uncompressed TAR / single-file gzip (path traversal, escaping links, decompression bombs, double-extension disguises, GBK mojibake, …) and returns the same report as the CLI --json. On verdict block, do not extract; isError means unchecked (unknown) — also do not extract. ok does not mean safe. The server has no extract/write/execute tool.";
 
 fn result(id: Value, value: Value) -> Value {
     Value::Obj(vec![
@@ -113,13 +113,13 @@ fn text_content(text: String, is_error: bool) -> Value {
 fn tools_list(lang: Lang) -> Value {
     let description = pick(
         lang,
-        "解压前只读体检一个 ZIP / 未压缩 TAR 压缩包，返回与 CLI --json 相同的报告（verdict: ok/warn/block 与 findings）。只读：不解压、不写文件、不执行任何东西。verdict 为 block 不要解压；isError 表示没查成，同样不要解压。ok 不等于安全。",
-        "Read-only pre-extraction check of one ZIP / uncompressed TAR archive; returns the same report as the CLI --json (verdict ok/warn/block plus findings). Read-only: never extracts, writes, or executes anything. On verdict block do not extract; isError means unchecked — also do not extract. ok does not mean safe.",
+        "解压前只读体检一个 ZIP / 未压缩 TAR / 单文件 gzip 压缩包，返回与 CLI --json 相同的报告（verdict: ok/warn/block 与 findings）。只读：不解压、不写文件、不执行任何东西。verdict 为 block 不要解压；isError 表示没查成，同样不要解压。ok 不等于安全。",
+        "Read-only pre-extraction check of one ZIP / uncompressed TAR / single-file gzip archive; returns the same report as the CLI --json (verdict ok/warn/block plus findings). Read-only: never extracts, writes, or executes anything. On verdict block do not extract; isError means unchecked — also do not extract. ok does not mean safe.",
     );
     let path_desc = pick(
         lang,
-        "要体检的压缩包文件路径（ZIP 或未压缩 TAR；压缩 TAR/RAR/7z 不支持）。只读，文件不会被修改。",
-        "Path to the archive file to check (ZIP or uncompressed TAR; compressed TAR/RAR/7z unsupported). Read-only; the file is never modified.",
+        "要体检的压缩包文件路径（ZIP、未压缩 TAR 或单文件 gzip；.tar.gz/RAR/7z 不支持）。只读，文件不会被修改。",
+        "Path to the archive file to check (ZIP, uncompressed TAR, or single-file gzip; .tar.gz/RAR/7z unsupported). Read-only; the file is never modified.",
     );
     let ratio_desc = pick(
         lang,
@@ -176,6 +176,7 @@ fn tools_list(lang: Lang) -> Value {
                                     Value::Arr(vec![
                                         s("zip"),
                                         s("tar"),
+                                        s("gzip"),
                                         s("unsupported"),
                                         s("unknown"),
                                     ]),

@@ -1,12 +1,12 @@
 ---
 name: unpackvet
-description: Pre-extraction safety check for ZIP/TAR archives. Use before extracting, unpacking, or running anything from an archive you did not create yourself — run `unpackvet check <file> --json` first and obey the exit code.
+description: Pre-extraction safety check for ZIP/TAR/gzip archives. Use before extracting, unpacking, or running anything from an archive you did not create yourself — run `unpackvet check <file> --json` first and obey the exit code.
 ---
 
 # unpackvet — check before you extract
 
-`unpackvet` is a read-only pre-extraction checker for ZIP and TAR
-archives. It reports structural risks (path traversal / Zip-Slip,
+`unpackvet` is a read-only pre-extraction checker for ZIP, TAR and
+single-file gzip archives. It reports structural risks (path traversal / Zip-Slip,
 escaping symlinks and hardlinks, decompression-bomb ratios, nested
 archives, double-extension disguises, case collisions, Windows reserved
 names, filename-encoding mojibake with a decoded preview) as JSON plus
@@ -54,7 +54,7 @@ and do not extract first and check later.
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "file": "downloads.zip",
   "format": "zip",
   "entries": 128,
@@ -100,7 +100,8 @@ and do not extract first and check later.
 | `ABSOLUTE_PATH` | high | Block. Entry would write to an absolute path. |
 | `BOMB_RATIO` | high | Block. Possible decompression bomb. |
 | `LONG_PATH` | warn | Warn; path too long for Windows extraction. |
-| `UNSUPPORTED_FORMAT` | high, exit 2 | gzip/bzip2/xz/zstd/RAR/7z etc. not supported; never treat as checked. |
+| `UNSUPPORTED_FORMAT` | high, exit 2 | `.tar.gz`/bzip2/xz/zstd/RAR/7z etc. not supported; never treat as checked. |
+| `GZIP_INNER_UNKNOWN` | warn | Single-file gzip, inner type unknown; only the outer layer was checked — re-check the inner file after decompressing. |
 | `ENCRYPTED` | high | Block. Contents cannot be verified before extraction. |
 | `DOUBLE_EXTENSION` | high | Block; likely type disguise (`invoice.pdf.exe`). |
 | `EXECUTABLE` | warn | Warn; list the executables/scripts. Never run them. |
@@ -131,7 +132,7 @@ inner contents.
 
 ## Scope limits to state honestly
 
-- ZIP and uncompressed TAR only in v0.1. Compressed TAR (`.tar.gz` etc.), RAR/7z (and anything else) returns exit `2`
+- ZIP, uncompressed TAR and single-file gzip only. Compressed TAR (`.tar.gz` etc.), RAR/7z (and anything else) returns exit `2`
   — report that as "unsupported, unchecked", never as a pass.
 - unpackvet does not extract, does not scan contents for malware, and is
   not affiliated with WinRAR or 7-Zip.

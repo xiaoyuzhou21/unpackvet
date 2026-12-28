@@ -224,7 +224,7 @@ unpackvet — 解压前体检（Archive preflight）
   为中文，否则英文）。JSON 字段名始终为英文，值随语言。
 
 说明:
-  在解压之前只读检查 ZIP / TAR 压缩包，永不解压、永不写文件。
+  在解压之前只读检查 ZIP / TAR / 单文件 gzip，永不解压、永不写文件。
   检查项: 路径穿越、绝对路径、符号/硬链接、链接写穿、设备/FIFO 等
   特殊文件、setuid/setgid、解压炸弹比例、嵌套包、
   双扩展名伪装、双向文本伪装、控制字符、大小写冲突、
@@ -243,6 +243,7 @@ unpackvet — 解压前体检（Archive preflight）
   1  未通过：有高/严重项，建议不要解压
   2  用法错误、文件无法解析或格式不支持
 
+支持: ZIP、未压缩 TAR、单文件 gzip（只读头尾体检，不解压）。
 不支持: RAR、7z、.tar.gz 等压缩 tar（会明确报 UNSUPPORTED_FORMAT，不假装支持）
 ";
 
@@ -262,7 +263,7 @@ LANGUAGE:
   JSON field names always stay English; values follow the language.
 
 ABOUT:
-  Read-only check of ZIP / TAR archives before extraction. Never
+  Read-only check of ZIP / TAR / single-file gzip before extraction. Never
   extracts, never writes files. Checks: path traversal, absolute
   paths, symlinks/hardlinks, write-through-link entries, device/FIFO
   special files, setuid/setgid bits, decompression-bomb ratios, nested
@@ -285,8 +286,10 @@ EXIT CODES:
   1  Blocked: high/critical findings present; do not extract
   2  Usage error, unparseable file, or unsupported format
 
-Not supported: RAR, 7z, compressed tar such as .tar.gz (reported
-explicitly as UNSUPPORTED_FORMAT, never pretended checked).
+Supported: ZIP, uncompressed TAR, single-file gzip (header/trailer
+check only, never decompressed). Not supported: RAR, 7z, compressed
+tar such as .tar.gz (reported explicitly as UNSUPPORTED_FORMAT,
+never pretended checked).
 ";
 
 struct Opts {
@@ -600,6 +603,43 @@ fn parse_error(opts: &Opts, msg: &str) -> u8 {
 // ---------------------------------------------------------------------------
 
 fn inspect(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<Report, String> {
+    // 单文件 gzip 可只读头尾体检（不解压）；.tar.gz 里面是 tar
+    // 条目清单、头尾看不到，仍诚实报不支持（见 parse_gzip）。
+    if data.starts_with(&[0x1f, 0x8b]) {
+        if let Some(report) = gzip_tar_unsupported(file, data, lang) {
+            return Ok(report);
+        }
+        let (entry, inner_known) = parse_gzip(file, data, lang)?;
+        let mut report = build_report(
+            file,
+            "gzip",
+            vec![entry],
+            Some(data.len() as u64),
+            max_ratio,
+            lang,
+        );
+        if !inner_known {
+            report.findings.push(Finding::new(
+                Severity::Warn,
+                "GZIP_INNER_UNKNOWN",
+                "",
+                pick(
+                    lang,
+                    "这是单文件 gzip，只体检了外层（原文件名与声明的解压大小）；里面到底是什么类型看不出来，如果里面其实是 tar，tar 里的条目这次没检查到",
+                    "this is a single-file gzip and only the outer layer was checked (original name and declared uncompressed size); the inner type is unknown — if it is really a tar, its entries were not checked",
+                ),
+                pick(
+                    lang,
+                    "解压出内层文件后，对它再跑一次 unpackvet check 再打开/再解压",
+                    "after decompressing the inner file, run unpackvet check on it before opening or extracting it further",
+                ),
+            ));
+            report
+                .findings
+                .sort_by_key(|f| std::cmp::Reverse(f.severity));
+        }
+        return Ok(report);
+    }
     if let Some((kind_zh, kind_en)) = unsupported_kind(data, file) {
         return Ok(Report {
             file: file.to_string(),
@@ -652,12 +692,6 @@ fn inspect(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<Report
 
 fn unsupported_kind(data: &[u8], file: &str) -> Option<(&'static str, &'static str)> {
     let starts = |magic: &[u8]| data.len() >= magic.len() && &data[..magic.len()] == magic;
-    if starts(&[0x1f, 0x8b]) {
-        return Some((
-            "gzip 压缩文件（.gz / .tar.gz）",
-            "a gzip file (.gz / .tar.gz)",
-        ));
-    }
     if starts(b"BZh") {
         return Some((
             "bzip2 压缩文件（.bz2 / .tar.bz2）",
@@ -724,6 +758,159 @@ fn unsupported_kind(data: &[u8], file: &str) -> Option<(&'static str, &'static s
         }
     }
     None
+}
+
+/// gzip 头里的原文件名（FNAME），没有则 None。只解析头结构，
+/// 不解压、不校验数据区。畸形头返回 Err（退出码 2 类）。
+fn gzip_fname(data: &[u8], lang: Lang) -> Result<Option<String>, String> {
+    let bad = |zh: &'static str, en: &'static str| pick(lang, zh, en).to_string();
+    if data.len() < 18 {
+        return Err(bad(
+            "gzip 文件太短（头+尾至少 18 字节），可能已损坏或被截断",
+            "gzip file too short (header+trailer need at least 18 bytes); it may be corrupt or truncated",
+        ));
+    }
+    if data[2] != 8 {
+        return Err(bad(
+            "gzip 压缩方法不是 deflate（CM!=8），unpackvet 无法体检",
+            "gzip compression method is not deflate (CM!=8); unpackvet cannot vet it",
+        ));
+    }
+    let flg = data[3];
+    if flg & 0xe0 != 0 {
+        return Err(bad(
+            "gzip 头含保留标志位，文件可能已损坏",
+            "gzip header has reserved flag bits set; the file may be corrupt",
+        ));
+    }
+    let mut pos = 10usize;
+    let need = |pos: usize, n: usize| -> Result<(), String> {
+        // 数据区+8 字节尾至少要留得下。
+        if pos + n + 8 > data.len() {
+            Err(bad(
+                "gzip 头超出了文件范围，文件可能已损坏或被截断",
+                "gzip header extends past the end of the file; it may be corrupt or truncated",
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    if flg & 0x04 != 0 {
+        // FEXTRA
+        need(pos, 2)?;
+        let xlen = u16le(data, pos).unwrap_or(0) as usize;
+        pos += 2;
+        need(pos, xlen)?;
+        pos += xlen;
+    }
+    let mut fname = None;
+    for bit in [0x08u8, 0x10] {
+        // FNAME, then FCOMMENT: zero-terminated.
+        if flg & bit != 0 {
+            let start = pos;
+            while pos < data.len() && data[pos] != 0 {
+                pos += 1;
+                if pos - start > MAX_NAME_BYTES {
+                    return Err(bad(
+                        "gzip 头里的文件名/注释过长，拒绝解析",
+                        "gzip header filename/comment is too long; refusing to parse",
+                    ));
+                }
+            }
+            need(pos, 1)?;
+            if bit == 0x08 {
+                let raw = &data[start..pos];
+                // 规范说是 ISO-8859-1，实际很多工具写 UTF-8：先试 UTF-8。
+                fname = Some(
+                    String::from_utf8(raw.to_vec())
+                        .unwrap_or_else(|_| raw.iter().map(|&b| b as char).collect()),
+                );
+            }
+            pos += 1;
+        }
+    }
+    if flg & 0x02 != 0 {
+        need(pos, 2)?; // FHCRC（不校验，声明值体检）
+    }
+    Ok(fname.filter(|n| !n.is_empty()))
+}
+
+/// .tar.gz / .tgz（或 FNAME 以 .tar 结尾）：内层 tar 条目在压缩
+/// 数据里、只读头尾看不到，诚实报不支持，绝不假装体检过。
+fn gzip_tar_unsupported(file: &str, data: &[u8], lang: Lang) -> Option<Report> {
+    let lower = file.to_ascii_lowercase();
+    let by_name = [".tar.gz", ".tgz", ".taz"]
+        .iter()
+        .any(|e| lower.ends_with(e));
+    let by_fname = gzip_fname(data, lang)
+        .ok()
+        .flatten()
+        .map(|n| n.to_ascii_lowercase().ends_with(".tar"))
+        .unwrap_or(false);
+    if !by_name && !by_fname {
+        return None;
+    }
+    Some(Report {
+        file: file.to_string(),
+        format: "unsupported",
+        entries: 0,
+        total_uncompressed: 0,
+        total_compressed: data.len() as u64,
+        findings: vec![Finding::new(
+            Severity::High,
+            "UNSUPPORTED_FORMAT",
+            "",
+            pick(
+                lang,
+                "这是 gzip 压缩的 tar（.tar.gz），tar 里的条目清单在压缩数据里，unpackvet 不解压就看不到，没法在解压前替你体检",
+                "this is a gzip-compressed tar (.tar.gz); its entry list lives inside the compressed data, which unpackvet cannot see without decompressing, so it cannot vet it before extraction",
+            ),
+            pick(
+                lang,
+                "换一个能体检的工具先看一眼里面的文件清单，或者让发送方改发 ZIP",
+                "use a tool that can list its contents first, or ask the sender for a ZIP instead",
+            ),
+        )],
+        exit_override: Some(2),
+    })
+}
+
+/// 单文件 gzip 体检：条目名取 FNAME（没有则取文件名的去 .gz 部分），
+/// 解压大小取尾部 ISIZE 声明值（模 2^32，多成员 gzip 只反映最后
+/// 一个成员——与 ZIP 中央目录一样是「声明值」体检，见 README 限制）。
+/// 返回 (条目, 内层类型是否可知)。
+fn parse_gzip(file: &str, data: &[u8], lang: Lang) -> Result<(Entry, bool), String> {
+    let fname = gzip_fname(data, lang)?;
+    let isize = u32le(data, data.len() - 4).unwrap_or(0) as u64;
+    let (name, known) = match fname {
+        Some(n) => (n, true),
+        None => {
+            let base = file.rsplit(['/', '\\']).next().unwrap_or(file);
+            let stem = base
+                .strip_suffix(".gz")
+                .or_else(|| base.strip_suffix(".gzip"))
+                .or_else(|| base.strip_suffix(".GZ"))
+                .unwrap_or(base);
+            (stem.to_string(), stem.contains('.'))
+        }
+    };
+    Ok((
+        Entry {
+            raw_name: name.as_bytes().to_vec(),
+            is_dir: false,
+            is_symlink: false,
+            is_hardlink: false,
+            special_file: None,
+            setuid: false,
+            link_target: None,
+            encrypted: false,
+            compressed: data.len() as u64,
+            uncompressed: isize,
+            utf8_flag: true,
+            name,
+        },
+        known,
+    ))
 }
 
 fn is_zip(data: &[u8]) -> bool {
@@ -2017,6 +2204,7 @@ fn report_human(r: &Report, lang: Lang) -> String {
     let format_label = match r.format {
         "zip" => "ZIP",
         "tar" => "TAR",
+        "gzip" => "gzip",
         "unsupported" => pick(lang, "不支持的格式", "unsupported format"),
         _ => pick(lang, "未知格式", "unknown format"),
     };

@@ -8,10 +8,10 @@
 [![Release](https://img.shields.io/github/v/release/xiaoyuzhou21/unpackvet)](https://github.com/xiaoyuzhou21/unpackvet/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**约 614 KiB · 只读 · ZIP + 未压缩 TAR · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**约 624 KiB · 只读 · ZIP + 未压缩 TAR + 单文件 gzip · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
-`unpackvet` 是一个小巧、只读的解压前检查工具，面向 ZIP 和**未压缩的**
-TAR 压缩包。它只检查压缩包的元数据——条目名、链接、声明的大小与
+`unpackvet` 是一个小巧、只读的解压前检查工具，面向 ZIP、**未压缩的**
+TAR 和单文件 gzip（只读头尾、不解压）。它只检查压缩包的元数据——条目名、链接、声明的大小与
 结构——提前报出那些通常在解压之后才爆雷的问题：路径穿越（Zip-Slip）、
 指向包外的符号链接/硬链接、链接目录写穿、设备/FIFO 特殊文件、
 setuid/setgid、解压炸弹比例、嵌套压缩包、双扩展名伪装、
@@ -23,9 +23,9 @@ CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入�
 
 ## 桌面 App（不用命令行，直接安装）
 
-把 ZIP / TAR 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、中文文件名乱码。只读、永不解压、不改原文件。
+把 ZIP / TAR / gzip 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、中文文件名乱码。只读、永不解压、不改原文件。
 
-**[⬇️ 下载桌面 App（app-v0.1.4）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/app-v0.1.4)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
+**[⬇️ 下载桌面 App（app-v0.1.5）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/app-v0.1.5)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
 
 ## 安装（一键 / 让 AI 装 / 手动）
 
@@ -55,17 +55,20 @@ unpackvet 只替代压缩包工作流中的一个切片：**解压前检查**。
   解压仍然交给你的常用工具。
 - ❌ **不是杀毒软件。** 它不扫描文件内容查恶意软件，也不声称某个包
   「安全」——只报告其结构是否触发了下述检查。**ok ≠ 安全。**
-- ❌ **只支持 ZIP 和未压缩 TAR。** gzip/bzip2/xz/zstd 压缩的 TAR
-  （`.tar.gz`、`.tgz` 等）、RAR、7z 都**不支持**，会以
+- ❌ **只支持 ZIP、未压缩 TAR 和单文件 gzip。** 压缩的 TAR
+  （`.tar.gz`、`.tgz`、`.tar.bz2` 等——内层条目清单在压缩数据里，
+  不解压看不到）、RAR、7z 都**不支持**，会以
   `UNSUPPORTED_FORMAT` 明确报告、退出码 `2`，绝不悄悄放行。
+  单文件 gzip 只体检外层：原文件名（FNAME）与尾部声明的解压大小
+  （ISIZE），不解压、不看内容。
 - ❌ **与 WinRAR、7-Zip 无任何关联**，也与其他解压软件无关联。
 
 ## 状态
 
-v0.1.4——红队补漏：特殊文件（设备/FIFO/socket）、setuid/setgid、
-符号链接目录写穿三项新检查（均 high 拦截）；MCP 服务器模式
+v0.1.5——单文件 gzip 体检（只读头尾，`.tar.gz` 仍诚实报不支持）；
+特殊文件/setuid/链接写穿三项红队检查；MCP 服务器模式
 （`unpackvet mcp`，只读工具 `check_archive`，见 [docs/mcp.md](docs/mcp.md)）；
-界面双语（`--lang zh|en`，默认跟随 locale）。二进制体积 628,928 字节（约 614 KiB），本机 Linux x86_64
+界面双语（`--lang zh|en`，默认跟随 locale）。二进制体积 638,472 字节（约 624 KiB），本机 Linux x86_64
 release 构建实测（2026-12-28）；其他平台会有差异。
 
 ## 安装
@@ -147,7 +150,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -173,7 +176,7 @@ unpackvet check examples/evil.zip --json
 
 字段说明：
 
-- `format`：`"zip"`、`"tar"`、`"unsupported"`（认得出但不支持的格式，
+- `format`：`"zip"`、`"tar"`、`"gzip"`（单文件 gzip）、`"unsupported"`（认得出但不支持的格式，
   退出码 `2`）或 `"unknown"`（用法/解析错误，退出码 `2`，另带
   `error` 字段）。
 - `verdict`：`"ok"`（无 `warn` 及以上发现）、`"warn"`（只有 `warn`
@@ -200,7 +203,8 @@ unpackvet check examples/evil.zip --json
 | `ENCRYPTED`                | high   | 条目已加密，解压前无法验证其内容。                                       |
 | `DOUBLE_EXTENSION`         | high   | 文件名伪装真实类型，如 `invoice.pdf.exe`、`photo.jpg.scr`。              |
 | `CASE_COLLISION`           | high   | 两个条目仅大小写不同（`Readme.md` 与 `README.md`），在大小写不敏感的文件系统上会冲突。 |
-| `UNSUPPORTED_FORMAT`       | high，退出码 `2` | gzip/bzip2/xz/zstd/RAR/7z 等明确报告，不假装检查过。          |
+| `UNSUPPORTED_FORMAT`       | high，退出码 `2` | `.tar.gz`/bzip2/xz/zstd/RAR/7z 等明确报告，不假装检查过。          |
+| `GZIP_INNER_UNKNOWN`       | warn   | 单文件 gzip 无原文件名且内层类型不明，只体检了外层；若内层其实是 tar，其条目未检查。 |
 | `LONG_PATH`                | warn   | 路径超过 260 字符或单段超过 255，Windows 解压可能失败。                  |
 | `EXECUTABLE`               | warn   | 条目为可执行/脚本类型（`.exe`、`.bat`、`.sh` 等）——值得看一眼，不等于有害。 |
 | `NESTED_ARCHIVE`           | warn   | 条目本身是压缩包；解压它之前应递归检查。                                 |
@@ -212,6 +216,11 @@ unpackvet check examples/evil.zip --json
 
 ## 限制（相信结论前先读）
 
+- **gzip 只查头尾声明值。** 原文件名取 FNAME、解压大小取尾部
+  ISIZE（模 2^32；多成员 gzip 只反映最后一个成员），不解压、
+  不验 CRC。改名冒充的 `.tar.gz` 若既无 `.tar.gz` 后缀也无
+  FNAME 暴露 `.tar`，可能被当单文件 gzip 只查外层——内层类型
+  不明时报 `GZIP_INNER_UNKNOWN`（warn）。
 - **ZIP 只查中央目录的声明值。** 不读本地头与数据区、不验 CRC，
   条目大小/比例都是目录里声明的数字，精心构造的包可以撒谎。
   unpackvet 验证的是「声明的结构」，不是你实际解压出的字节。
@@ -239,7 +248,7 @@ AI agent 的调用规则见 [SKILL.md](SKILL.md)。MCP 宿主可直接用
 都表示不要解压），配置与语义见 [docs/mcp.md](docs/mcp.md)。
 
 样例包在 [examples/](examples/)（`normal.zip`、`evil.zip`、
-`gbk.zip`、`bomb.zip`、`link.tar` 及生成脚本）。
+`gbk.zip`、`bomb.zip`、`link.tar`、`sample.txt.gz` 及生成脚本）。
 
 ## 路线图
 

@@ -102,6 +102,7 @@ jobs:
           bin="./target/${{ matrix.target }}/release/${{ matrix.binary }}"
           test "$("$bin" --version)" = "unpackvet ${GITHUB_REF_NAME#v}"
           "$bin" check examples/normal.zip > /dev/null
+          "$bin" check examples/sample.txt.gz --json | grep -q '"format":"gzip"'
           "$bin" check examples/gbk.zip > /dev/null
           set +e
           "$bin" check examples/evil.zip > /dev/null; test $? -eq 1
@@ -174,9 +175,9 @@ jobs:
           cat > release-notes.md <<'EOF'
           ## 中文
 
-          **解压前先体检。** 只读检查 ZIP 与未压缩 TAR：路径穿越（Zip-Slip）、链接逃逸、解压炸弹比例、双扩展名伪装、RTLO 双向文本伪装、控制字符，以及没标 UTF-8 的 GBK 中文文件名乱码（带解码预览）。约 614 KiB，JSON + 退出码供 agent/CI 做门禁。不是解压器、不是杀毒软件——**ok ≠ 安全**。
+          **解压前先体检。** 只读检查 ZIP、未压缩 TAR 与单文件 gzip：路径穿越（Zip-Slip）、链接逃逸、解压炸弹比例、双扩展名伪装、RTLO 双向文本伪装、控制字符，以及没标 UTF-8 的 GBK 中文文件名乱码（带解码预览）。约 624 KiB，JSON + 退出码供 agent/CI 做门禁。不是解压器、不是杀毒软件——**ok ≠ 安全**。
 
-          本版更新：红队补漏三项新检查（均 high 拦截）——特殊文件 SPECIAL_FILE（字符/块设备、FIFO，ZIP 还含 socket）、setuid/setgid 权限位 SETUID、符号链接目录写穿 LINK_THROUGH（条目在链接目录下、解压可能顺链接写到包外）。此前这三类条目会无发现通过。桌面 App 安装包在单独的 app-v0.1.4 Release（dmg/setup.exe/deb/AppImage，未签名），本 Release 为命令行版；MCP 模式（unpackvet mcp，只读 check_archive）继续可用。
+          本版更新：单文件 gzip 体检（只读头尾、不解压：原文件名 FNAME + 尾部声明解压大小 ISIZE，穿越/双扩展名伪装/炸弹比例照查；内层类型不明报 GZIP_INNER_UNKNOWN 警告）。`.tar.gz` 仍诚实报不支持（退出码 2），不假装体检过。桌面 App 安装包在单独的 app-v0.1.5 Release（dmg/setup.exe/deb/AppImage，未签名），本 Release 为命令行版。
 
           ## 下载
 
@@ -188,21 +189,21 @@ jobs:
           | Windows x86_64 | `unpackvet-windows-x86_64.exe` |
           | 离线演示页（中文默认，可切换 English） | `unpackvet-demo.html` |
           | 校验和 | `SHA256SUMS.txt` |
-          | 桌面 App 安装包（dmg/setup.exe/deb/AppImage） | 见 app-v0.1.4 Release（单独发布，不抢 latest） |
+          | 桌面 App 安装包（dmg/setup.exe/deb/AppImage） | 见 app-v0.1.5 Release（单独发布，不抢 latest） |
 
           用 `sha256sum -c SHA256SUMS.txt` 校验下载（macOS：`shasum -a 256 -c SHA256SUMS.txt`），Linux/macOS 上再 `chmod +x` 二进制。本版无 Linux arm64 构建。也可以从源码构建：`git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`或 `cargo install unpackvet`（crates.io）。
 
-          ZIP 检查只读中央目录的声明值；压缩 TAR / RAR / 7z 会明确报不支持（退出码 2），绝不悄悄放行。详见 README「限制」。
+          ZIP 检查只读中央目录、gzip 只读头尾的声明值；压缩 TAR（.tar.gz）/ RAR / 7z 会明确报不支持（退出码 2），绝不悄悄放行。详见 README「限制」。
 
           ## English
 
-          **Vet an archive before you extract it.** Read-only pre-extraction checker for ZIP and uncompressed TAR: path traversal (Zip-Slip), escaping symlinks/hardlinks, decompression-bomb ratios, double-extension disguises, RTLO filename spoofing, control characters, and GBK Chinese filename mojibake with a decoded preview. ~614 KiB, JSON + exit codes so agents/CI can gate on it. Not an extractor, not antivirus — **ok ≠ safe**.
+          **Vet an archive before you extract it.** Read-only pre-extraction checker for ZIP, uncompressed TAR and single-file gzip: path traversal (Zip-Slip), escaping symlinks/hardlinks, decompression-bomb ratios, double-extension disguises, RTLO filename spoofing, control characters, and GBK Chinese filename mojibake with a decoded preview. ~624 KiB, JSON + exit codes so agents/CI can gate on it. Not an extractor, not antivirus — **ok ≠ safe**.
 
-          What's new: three red-team gap fixes, all high/blocking — SPECIAL_FILE (character/block device, FIFO, plus socket in ZIP), SETUID (setuid/setgid bits), and LINK_THROUGH (entry under a symlinked directory may write through the link). These entry kinds previously passed with no finding. Desktop app installers are in the separate app-v0.1.4 release (dmg/setup.exe/deb/AppImage, unsigned); this release is the CLI. MCP mode (unpackvet mcp, read-only check_archive) remains available.
+          What's new: single-file gzip vetting, header/trailer only, never decompressed (original name from FNAME + declared uncompressed size from trailer ISIZE; traversal/double-extension/bomb-ratio checks apply; unknown inner type warns GZIP_INNER_UNKNOWN). `.tar.gz` stays honestly unsupported (exit 2), never pretended checked. Desktop app installers are in the separate app-v0.1.5 release (dmg/setup.exe/deb/AppImage, unsigned); this release is the CLI.
 
           Downloads: see the table above （下载）. Verify with `sha256sum -c SHA256SUMS.txt`, then `chmod +x` the binary on Linux/macOS. No Linux arm64 build in this release. Or build from source: `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked` or `cargo install unpackvet` from crates.io.
 
-          ZIP checking reads only the central directory's declared values; compressed TAR / RAR / 7z are reported as unsupported (exit 2), never silently passed. See README Limitations.
+          ZIP checking reads only central-directory and gzip only header/trailer declared values; compressed TAR (.tar.gz) / RAR / 7z are reported as unsupported (exit 2), never silently passed. See README Limitations.
 
           Companion tools / 同系列工具：[pipefit](https://github.com/xiaoyuzhou21/pipefit) · [allowvet](https://github.com/xiaoyuzhou21/allowvet) · [svgvet](https://github.com/xiaoyuzhou21/svgvet) · [sendvet](https://github.com/xiaoyuzhou21/sendvet) · [enclofit](https://github.com/xiaoyuzhou21/enclofit)
           EOF
