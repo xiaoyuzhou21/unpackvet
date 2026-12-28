@@ -1,20 +1,17 @@
-# unpackvet desktop app (Tauri v2) — build installers for macOS / Windows / Linux.
-#
-# Integration note: this file lives at app/ci-app.yml in the sample.
-# To enable it, move it to .github/workflows/app.yml unchanged.
-# It is manual-trigger only (workflow_dispatch) and uploads the
-# installers as workflow artifacts; it does not create a Release.
-#
-# Unsigned on purpose (no certificates bought):
-#   - macOS: ad-hoc signing identity "-" (see tauri.conf.json),
-#     not Developer ID, not notarized -> Gatekeeper will ask.
-#   - Windows: no Authenticode -> SmartScreen will ask.
-# The app README explains the right-click-open dance for users.
-
+# unpackvet desktop app (Tauri v2) — build installers and merge them into
+# the SAME GitHub Release as the CLI (one page: installers for regular
+# users + CLI archives for developers). Asset gate: the publish job
+# fails unless dmg + setup.exe + deb + AppImage + SHA256SUMS.txt are
+# all present on the release afterwards — incomplete = not done.
 name: app
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "CLI release tag to merge installers into, e.g. v0.1.0"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -27,8 +24,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macos-15 is Apple Silicon (aarch64-apple-darwin).
-          # Intel Macs are NOT covered by this sample workflow.
           - os: macos-15
             label: macOS (Apple Silicon)
             bundles: app,dmg
@@ -38,77 +33,39 @@ jobs:
           - os: ubuntu-22.04
             label: Linux (x64)
             bundles: appimage,deb
-
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install Rust (stable)
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Linux system dependencies (webkit2gtk etc.)
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            build-essential \
-            curl wget file patchelf \
-            libxdo-dev \
-            libssl-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev
-
-      # 1. Build the CLI first: it becomes the app's sidecar.
-      - name: Build unpackvet CLI (release)
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential \
+            curl wget file patchelf libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+      - name: Build unpackvet CLI (sidecar)
         shell: bash
         run: cargo build --release
-
-      # 2. Copy it where Tauri expects externalBin sidecars:
-      #    app/src-tauri/binaries/unpackvet-<target-triple>[.exe]
-      #    (Tauri strips the triple suffix again when bundling, so the
-      #    installed app contains a plain "unpackvet" next to the GUI
-      #    binary "unpackvet-app" — no name collision.)
       - name: Stage CLI as Tauri sidecar
         shell: bash
         run: |
           set -euo pipefail
           triple="$(rustc -vV | sed -n 's/^host: //p')"
-          ext=""
-          if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
+          ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
           mkdir -p app/src-tauri/binaries
-          cp "target/release/unpackvet${ext}" \
-             "app/src-tauri/binaries/unpackvet-${triple}${ext}"
+          cp "target/release/unpackvet${ext}" "app/src-tauri/binaries/unpackvet-${triple}${ext}"
           chmod +x "app/src-tauri/binaries/unpackvet-${triple}${ext}" || true
-          ls -la app/src-tauri/binaries
           "app/src-tauri/binaries/unpackvet-${triple}${ext}" --version
-
-      # 3. Tauri CLI from npm: prebuilt binary, far faster and more
-      #    predictable in CI than `cargo install tauri-cli` (which
-      #    compiles the whole CLI from source). Node is preinstalled
-      #    on GitHub runners; pin the major to match tauri = "2".
       - name: Install Tauri CLI v2 (npm)
         shell: bash
         run: |
           npm install --global "@tauri-apps/cli@^2"
           tauri --version
-
-      # 4. Build + bundle only this platform's formats. (tauri.conf.json
-      #    lists all six targets; --bundles picks the applicable ones.)
-      #    The frontend is plain HTML/CSS/JS in app/ui — no npm build.
       - name: Build desktop app
-        shell: bash
         working-directory: app
         env:
-          # linuxdeploy inside AppImage bundling often needs this on CI.
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: tauri build --bundles "${{ matrix.bundles }}"
-
-      - name: Show bundle output
-        shell: bash
-        run: |
-          find app/src-tauri/target/release/bundle -type f -print || true
-          du -sh app/src-tauri/target/release/bundle/* 2>/dev/null || true
-
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
@@ -119,3 +76,42 @@ jobs:
             app/src-tauri/target/release/bundle/**/*.AppImage
             app/src-tauri/target/release/bundle/**/*.deb
           if-no-files-found: error
+
+  publish:
+    name: Merge installers into CLI release + asset gate
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ inputs.release_tag }}
+    steps:
+      - name: Download installers
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Merge with existing release assets, one SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null
+          mkdir -p existing
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir existing --clobber
+          rm -f existing/SHA256SUMS.txt
+          cp -n existing/* dist/ 2>/dev/null || true
+          cd dist && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt && ls -l
+      - name: Upload merged assets
+        shell: bash
+        run: gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Asset gate (installers + CLI + checksums, else fail)
+        shell: bash
+        run: |
+          set -euo pipefail
+          assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          echo "$assets"
+          for pat in '\.dmg$' '-setup\.exe$' '\.deb$' '\.AppImage$' '^SHA256SUMS\.txt$'; do
+            echo "$assets" | grep -qE "$pat" || { echo "::error::missing asset matching $pat on $TAG"; exit 1; }
+          done
+          echo "asset gate OK"

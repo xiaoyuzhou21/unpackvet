@@ -173,10 +173,72 @@ jobs:
           path: dist/${{ matrix.asset }}
           if-no-files-found: error
 
+
+  app-build:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    name: app installers (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            label: macOS (Apple Silicon)
+            bundles: app,dmg
+          - os: windows-latest
+            label: Windows (x64)
+            bundles: nsis
+          - os: ubuntu-22.04
+            label: Linux (x64)
+            bundles: appimage,deb
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential \
+            curl wget file patchelf libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+      - name: Build unpackvet CLI (sidecar)
+        shell: bash
+        run: cargo build --release
+      - name: Stage CLI as Tauri sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          triple="$(rustc -vV | sed -n 's/^host: //p')"
+          ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
+          mkdir -p app/src-tauri/binaries
+          cp "target/release/unpackvet${ext}" "app/src-tauri/binaries/unpackvet-${triple}${ext}"
+          chmod +x "app/src-tauri/binaries/unpackvet-${triple}${ext}" || true
+          "app/src-tauri/binaries/unpackvet-${triple}${ext}" --version
+      - name: Install Tauri CLI v2 (npm)
+        shell: bash
+        run: |
+          npm install --global "@tauri-apps/cli@^2"
+          tauri --version
+      - name: Build desktop app
+        working-directory: app
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: tauri build --bundles "${{ matrix.bundles }}"
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: unpackvet-app-${{ matrix.os }}
+          path: |
+            app/src-tauri/target/release/bundle/**/*.dmg
+            app/src-tauri/target/release/bundle/**/*-setup.exe
+            app/src-tauri/target/release/bundle/**/*.AppImage
+            app/src-tauri/target/release/bundle/**/*.deb
+          if-no-files-found: error
+
   release:
     name: publish release
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: build-release
+    needs: [build-release, app-build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -194,7 +256,7 @@ jobs:
         shell: bash
         run: |
           cp demo/index.html dist/unpackvet-demo.html
-          cd dist && sha256sum unpackvet-* > SHA256SUMS.txt && cat SHA256SUMS.txt && ls -l
+          cd dist && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt && ls -l
 
       - name: Publish GitHub Release (bilingual, Chinese first)
         shell: bash
@@ -206,20 +268,22 @@ jobs:
 
           **解压前先体检。** 只读检查 ZIP、未压缩 TAR 与单文件 gzip：路径穿越（Zip-Slip）、链接逃逸、解压炸弹比例、双扩展名伪装、RTLO 双向文本伪装、控制字符，以及没标 UTF-8 的 GBK 中文文件名乱码（带解码预览）。约 624 KiB，JSON + 退出码供 agent/CI 做门禁。不是解压器、不是杀毒软件——**ok ≠ 安全**。
 
-          本版更新：单文件 gzip 体检（只读头尾、不解压：原文件名 FNAME + 尾部声明解压大小 ISIZE，穿越/双扩展名伪装/炸弹比例照查；内层类型不明报 GZIP_INNER_UNKNOWN 警告）。`.tar.gz` 仍诚实报不支持（退出码 2），不假装体检过。桌面 App 安装包在单独的 app-v0.1.5 Release（dmg/setup.exe/deb/AppImage，未签名），本 Release 为命令行版。
+          本版更新：单文件 gzip 体检（只读头尾、不解压：原文件名 FNAME + 尾部声明解压大小 ISIZE，穿越/双扩展名伪装/炸弹比例照查；内层类型不明报 GZIP_INNER_UNKNOWN 警告）。`.tar.gz` 仍诚实报不支持（退出码 2），不假装体检过。桌面 App 安装包与命令行版在同一个 Release（本页，dmg/setup.exe/deb/AppImage，未签名）。
 
           ## 下载
 
-          | 平台 | 资产 |
+          | 你是 | 资产 |
           | --- | --- |
-          | Linux x86_64 | `unpackvet-linux-x86_64` |
+          | **普通用户 macOS** | `unpackvet_*_aarch64.dmg`（双击安装，未签名首次右键→打开） |
+          | **普通用户 Windows** | `unpackvet_*_x64-setup.exe`（双击安装，未签名 SmartScreen→仍要运行） |
+          | **普通用户 Linux** | `unpackvet_*_amd64.deb` 或 `.AppImage`（免安装） |
+          | 开发者 Linux x86_64 | `unpackvet-linux-x86_64` |
           | Linux arm64 | `unpackvet-linux-arm64` |
           | macOS arm64（Apple Silicon） | `unpackvet-macos-arm64` |
           | macOS x86_64（Intel） | `unpackvet-macos-x86_64` |
           | Windows x86_64 | `unpackvet-windows-x86_64.exe` |
           | 离线演示页（中文默认，可切换 English） | `unpackvet-demo.html` |
           | 校验和 | `SHA256SUMS.txt` |
-          | 桌面 App 安装包（dmg/setup.exe/deb/AppImage） | 见 app-v0.1.5 Release（单独发布，不抢 latest） |
 
           用 `sha256sum -c SHA256SUMS.txt` 校验下载（macOS：`shasum -a 256 -c SHA256SUMS.txt`），Linux/macOS 上再 `chmod +x` 二进制。也可以从源码构建：`git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`或 `cargo install unpackvet`（crates.io）。
 
@@ -229,7 +293,7 @@ jobs:
 
           **Vet an archive before you extract it.** Read-only pre-extraction checker for ZIP, uncompressed TAR and single-file gzip: path traversal (Zip-Slip), escaping symlinks/hardlinks, decompression-bomb ratios, double-extension disguises, RTLO filename spoofing, control characters, and GBK Chinese filename mojibake with a decoded preview. ~624 KiB, JSON + exit codes so agents/CI can gate on it. Not an extractor, not antivirus — **ok ≠ safe**.
 
-          What's new: single-file gzip vetting, header/trailer only, never decompressed (original name from FNAME + declared uncompressed size from trailer ISIZE; traversal/double-extension/bomb-ratio checks apply; unknown inner type warns GZIP_INNER_UNKNOWN). `.tar.gz` stays honestly unsupported (exit 2), never pretended checked. Desktop app installers are in the separate app-v0.1.5 release (dmg/setup.exe/deb/AppImage, unsigned); this release is the CLI.
+          What's new: single-file gzip vetting, header/trailer only, never decompressed (original name from FNAME + declared uncompressed size from trailer ISIZE; traversal/double-extension/bomb-ratio checks apply; unknown inner type warns GZIP_INNER_UNKNOWN). `.tar.gz` stays honestly unsupported (exit 2), never pretended checked. Desktop app installers ship on this same release page (dmg/setup.exe/deb/AppImage, unsigned).
 
           Downloads: see the table above （下载）. Verify with `sha256sum -c SHA256SUMS.txt`, then `chmod +x` the binary on Linux/macOS. Or build from source: `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked` or `cargo install unpackvet` from crates.io.
 
@@ -237,7 +301,25 @@ jobs:
 
           Companion tools / 同系列工具：[pipefit](https://github.com/xiaoyuzhou21/pipefit) · [allowvet](https://github.com/xiaoyuzhou21/allowvet) · [svgvet](https://github.com/xiaoyuzhou21/svgvet) · [sendvet](https://github.com/xiaoyuzhou21/sendvet) · [enclofit](https://github.com/xiaoyuzhou21/enclofit)
           EOF
-          gh release create "$RELEASE_TAG" dist/* \
-            --title "unpackvet $RELEASE_TAG — 解压前先体检 / Vet archives before extracting" \
-            --notes-file release-notes.md \
-            --verify-tag
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+            gh release edit "$RELEASE_TAG" --notes-file release-notes.md --latest
+          else
+            gh release create "$RELEASE_TAG" dist/* \
+              --title "unpackvet $RELEASE_TAG — 解压前先体检 / Vet archives before extracting" \
+              --notes-file release-notes.md \
+              --verify-tag --latest
+          fi
+
+      - name: Asset gate (installers + CLI + checksums on release, else fail)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          assets="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+          echo "$assets"
+          for pat in '\.dmg$' '-setup\.exe$' '\.deb$' '\.AppImage$' '^SHA256SUMS\.txt$'; do
+            echo "$assets" | grep -qE "$pat" || { echo "::error::missing asset matching $pat"; exit 1; }
+          done
+          echo "asset gate OK"
