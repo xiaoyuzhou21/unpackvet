@@ -8,7 +8,7 @@
 [![Release](https://img.shields.io/github/v/release/xiaoyuzhou21/unpackvet)](https://github.com/xiaoyuzhou21/unpackvet/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**约 568 KiB · 只读 · ZIP + 未压缩 TAR · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**约 610 KiB · 只读 · ZIP + 未压缩 TAR · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
 `unpackvet` 是一个小巧、只读的解压前检查工具，面向 ZIP 和**未压缩的**
 TAR 压缩包。它只检查压缩包的元数据——条目名、链接、声明的大小与
@@ -24,7 +24,7 @@ CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入�
 
 把 ZIP / TAR 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、中文文件名乱码。只读、永不解压、不改原文件。
 
-**[⬇️ 下载桌面 App（app-v0.1.2）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/app-v0.1.2)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
+**[⬇️ 下载桌面 App（app-v0.1.3）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/app-v0.1.3)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
 
 ## 安装（一键 / 让 AI 装 / 手动）
 
@@ -61,10 +61,10 @@ unpackvet 只替代压缩包工作流中的一个切片：**解压前检查**。
 
 ## 状态
 
-v0.1.2——界面双语（`--lang zh|en`，默认跟随 locale，中文用户默认中文）。
-二进制体积 581,264 字节（约 568 KiB），v0.1.2 Linux x86_64
-Release 资产实测（2026-12-28）；其他平台会有差异，
-没实测过的数字我们不报。
+v0.1.3——新增 MCP 服务器模式（`unpackvet mcp`，只读工具
+`check_archive`，与 CLI 同一套检查，见 [docs/mcp.md](docs/mcp.md)）；
+界面双语（`--lang zh|en`，默认跟随 locale）。二进制体积 624,448 字节（约 610 KiB），本机 Linux x86_64
+release 构建实测（2026-12-28）；其他平台会有差异。
 
 ## 安装
 
@@ -88,6 +88,7 @@ cargo build --release --locked
 
 ```sh
 unpackvet check <文件> [--json] [--max-ratio N] [--lang zh|en]
+unpackvet mcp [--lang zh|en]   # MCP 服务器（stdio，只读 check_archive）
 ```
 
 | 选项            | 含义                                                                 |
@@ -144,7 +145,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -228,17 +229,19 @@ case $? in
 esac
 ```
 
-AI agent 的调用规则见 [SKILL.md](SKILL.md)。MCP 接口草案（尚未实现）
-见 [docs/mcp.md](docs/mcp.md)。
+AI agent 的调用规则见 [SKILL.md](SKILL.md)。MCP 宿主可直接用
+`unpackvet mcp`（stdio，只读工具 `check_archive`，`block`/`isError`
+都表示不要解压），配置与语义见 [docs/mcp.md](docs/mcp.md)。
 
 样例包在 [examples/](examples/)（`normal.zip`、`evil.zip`、
 `gbk.zip`、`bomb.zip`、`link.tar` 及生成脚本）。
 
 ## 路线图
 
-- 之后视需求：嵌套包递归检查、可配置严重级阈值、MCP server 模式
-  （见 [docs/mcp.md](docs/mcp.md)），以及可能的更多格式（压缩 TAR、
-  RAR、7z 明确**不在** v0.1 范围内）。
+- 之后视需求：嵌套包递归检查、可配置严重级阈值，以及可能的更多
+  格式（压缩 TAR、RAR、7z 目前明确不支持，会报
+  `UNSUPPORTED_FORMAT`，不假装检查过）。MCP server 模式已在
+  v0.1.3 落地（[docs/mcp.md](docs/mcp.md)）。
 
 ## 同系列工具
 

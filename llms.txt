@@ -20,4 +20,5 @@
 - Language: interface is bilingual — `--lang zh|en` (explicit wins;
   otherwise locale LC_ALL > LC_MESSAGES > LANG, zh means Chinese).
   JSON field names stay English.
+- MCP: `unpackvet mcp` (stdio, read-only tool check_archive; block/isError = do not extract). Docs: docs/mcp.md (中文+English).
 - Docs: README.md (English), README.zh-CN.md (简体中文).

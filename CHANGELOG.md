@@ -10,6 +10,33 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.1.3] — 2026-12-28
+
+### Added
+
+- MCP server mode: `unpackvet mcp [--lang zh|en]` (stdio,
+  newline-delimited JSON-RPC 2.0) with one read-only tool,
+  `check_archive {path, max_ratio?}`, returning the identical
+  report as CLI `--json` (text content + `structuredContent`,
+  declared `outputSchema`, read-only annotations). A `block`
+  verdict is a normal result; unsupported/corrupt/unreadable
+  (CLI exit 2) and bad arguments return `isError: true`.
+  No extract/write/execute tool exists. Hardening: 1 MiB cap per
+  protocol line (oversized line rejected, server survives),
+  JSON-RPC id validation. `docs/mcp.md` rewritten from draft to
+  implemented, Chinese first then English. 5 new MCP integration
+  tests (35 total: 24 CLI + 5 MCP + 6 unit).
+- Desktop app (Tauri, drag-and-drop, Chinese GUI) from the
+  preceding commit ships with this version: installers
+  (dmg/setup.exe/deb/AppImage, unsigned) are published as the
+  separate `app-v0.1.3` release; the CLI release stays `latest`.
+
+### Notes
+
+- Binary size 624,448 bytes (~610 KiB), local Linux x86_64
+  release build; the MCP/JSON modules account for the growth
+  from v0.1.2. Still no new dependencies beyond `encoding_rs`.
+
 ## [0.1.2] — 2026-12-28
 
 ### Added

@@ -54,7 +54,7 @@ and do not extract first and check later.
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "file": "downloads.zip",
   "format": "zip",
   "entries": 128,
@@ -108,6 +108,15 @@ and do not extract first and check later.
 | `ENCODING_LEGACY` | warn | Show `preview`; ask/confirm filename encoding for extraction. |
 | `BIDI_SPOOF` | high | Block; displayed name/extension may be visually swapped (RTLO). |
 | `CONTROL_CHARS` | high | Block; control characters in name (terminal injection). |
+
+## MCP mode
+
+MCP hosts can run `unpackvet mcp` (stdio) and call the read-only
+`check_archive {path, max_ratio?}` tool instead of shelling out.
+It returns the same JSON report: `verdict: "block"` is a normal
+result (not a tool error) and means stop; `isError: true` means
+unchecked (unsupported/corrupt/unreadable) and also means stop.
+See [docs/mcp.md](docs/mcp.md).
 
 ## Nested archives
 

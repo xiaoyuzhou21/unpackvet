@@ -11,6 +11,9 @@
 //!
 //! clean-room 自研实现，仅依据 ZIP (APPNOTE) 与 ustar 格式的公开结构描述。
 
+mod json;
+mod mcp;
+
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -18,7 +21,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const DEFAULT_MAX_RATIO: f64 = 100.0;
+pub(crate) const DEFAULT_MAX_RATIO: f64 = 100.0;
 /// 条目数上限：防止畸形文件诱导超大分配。
 const MAX_ENTRIES: u64 = 1_000_000;
 /// 单个文件名/链接目标字节上限。
@@ -31,13 +34,13 @@ const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Lang {
+pub(crate) enum Lang {
     Zh,
     En,
 }
 
 impl Lang {
-    fn is_zh(self) -> bool {
+    pub(crate) fn is_zh(self) -> bool {
         self == Lang::Zh
     }
     /// Parse an explicit `--lang` value: `zh`, `zh-CN`, `zh_CN.UTF-8`, `en`, …
@@ -76,7 +79,7 @@ impl Lang {
 }
 
 /// Pick the string for the active language (Chinese first, as authored).
-fn pick<'a>(lang: Lang, zh: &'a str, en: &'a str) -> &'a str {
+pub(crate) fn pick<'a>(lang: Lang, zh: &'a str, en: &'a str) -> &'a str {
     if lang.is_zh() {
         zh
     } else {
@@ -165,7 +168,7 @@ struct Entry {
     uncompressed: u64,
 }
 
-struct Report {
+pub(crate) struct Report {
     file: String,
     format: &'static str, // zip | tar | unsupported | unknown
     entries: u64,
@@ -186,7 +189,7 @@ impl Report {
             "ok"
         }
     }
-    fn exit_code(&self) -> u8 {
+    pub(crate) fn exit_code(&self) -> u8 {
         if let Some(c) = self.exit_override {
             return c;
         }
@@ -207,6 +210,7 @@ unpackvet — 解压前体检（Archive preflight）
 
 用法:
   unpackvet check <文件> [--json] [--max-ratio N] [--lang zh|en]
+  unpackvet mcp [--lang zh|en]   MCP 服务器（stdio，只读工具 check_archive）
   unpackvet --help [--lang zh|en]
   unpackvet --version
 
@@ -242,6 +246,7 @@ unpackvet — vet an archive before you extract it (archive preflight)
 
 USAGE:
   unpackvet check <file> [--json] [--max-ratio N] [--lang zh|en]
+  unpackvet mcp [--lang zh|en]   MCP server over stdio (read-only tool: check_archive)
   unpackvet --help [--lang zh|en]
   unpackvet --version
 
@@ -287,6 +292,7 @@ struct Opts {
 
 enum Cli {
     Run(Opts),
+    Mcp(Lang),
     Help(Lang),
     Version,
     Error(String, Lang),
@@ -346,6 +352,21 @@ fn parse_cli(args: &[String]) -> Cli {
     match args[0].as_str() {
         "--help" | "-h" | "help" => return Cli::Help(lang),
         "--version" | "-V" | "version" => return Cli::Version,
+        "mcp" => {
+            return match &args[1..] {
+                [] => Cli::Mcp(lang),
+                [flag] if flag.as_str() == "--help" || flag.as_str() == "-h" => Cli::Help(lang),
+                _ => Cli::Error(
+                    pick(
+                        lang,
+                        "mcp 后面不接受其他参数（语言用 --lang zh|en）",
+                        "mcp takes no further arguments (language via --lang zh|en)",
+                    )
+                    .into(),
+                    lang,
+                ),
+            }
+        }
         "check" => {}
         other => {
             return Cli::Error(
@@ -466,77 +487,17 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
         Cli::Run(opts) => ExitCode::from(run(&opts)),
+        Cli::Mcp(lang) => ExitCode::from(mcp::serve(lang)),
     }
 }
 
 fn run(opts: &Opts) -> u8 {
-    let path = Path::new(&opts.file);
-    let lang = opts.lang;
-    let meta = match fs::metadata(path) {
-        Ok(m) => m,
-        Err(e) => {
-            return parse_error(
-                opts,
-                &if lang.is_zh() {
-                    format!("打不开这个文件: {e}")
-                } else {
-                    format!("cannot open this file: {e}")
-                },
-            )
-        }
-    };
-    if !meta.is_file() {
-        return parse_error(
-            opts,
-            pick(lang, "这不是一个普通文件", "this is not a regular file"),
-        );
-    }
-    if meta.len() > MAX_FILE_BYTES {
-        return parse_error(
-            opts,
-            &if lang.is_zh() {
-                format!(
-                    "文件太大（{}），unpackvet 只检查 2 GiB 以内的包",
-                    human_size(meta.len())
-                )
-            } else {
-                format!(
-                    "file too large ({}); unpackvet only checks archives up to 2 GiB",
-                    human_size(meta.len())
-                )
-            },
-        );
-    }
-    let data = match fs::read(path) {
-        Ok(d) => d,
-        Err(e) => {
-            return parse_error(
-                opts,
-                &if lang.is_zh() {
-                    format!("读不了这个文件: {e}")
-                } else {
-                    format!("cannot read this file: {e}")
-                },
-            )
-        }
-    };
-    if data.is_empty() {
-        return parse_error(
-            opts,
-            pick(
-                lang,
-                "文件是空的（0 字节），不是压缩包",
-                "the file is empty (0 bytes), not an archive",
-            ),
-        );
-    }
-
-    match inspect(&opts.file, &data, opts.max_ratio, lang) {
+    match check_path(&opts.file, opts.max_ratio, opts.lang) {
         Ok(report) => {
             if opts.json {
                 println!("{}", report_json(&report));
             } else {
-                print!("{}", report_human(&report, lang));
+                print!("{}", report_human(&report, opts.lang));
             }
             report.exit_code()
         }
@@ -544,23 +505,76 @@ fn run(opts: &Opts) -> u8 {
     }
 }
 
+/// Shared CLI/MCP core: read one archive file (read-only) and inspect
+/// it. `Err(msg)` is the CLI exit-2 class (unreadable / empty /
+/// unparseable); an unsupported format is `Ok(report)` whose
+/// `exit_code()` is 2, exactly as the CLI reports it.
+pub(crate) fn check_path(file: &str, max_ratio: f64, lang: Lang) -> Result<Report, String> {
+    let path = Path::new(file);
+    let meta = fs::metadata(path).map_err(|e| {
+        if lang.is_zh() {
+            format!("打不开这个文件: {e}")
+        } else {
+            format!("cannot open this file: {e}")
+        }
+    })?;
+    if !meta.is_file() {
+        return Err(pick(lang, "这不是一个普通文件", "this is not a regular file").into());
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(if lang.is_zh() {
+            format!(
+                "文件太大（{}），unpackvet 只检查 2 GiB 以内的包",
+                human_size(meta.len())
+            )
+        } else {
+            format!(
+                "file too large ({}); unpackvet only checks archives up to 2 GiB",
+                human_size(meta.len())
+            )
+        });
+    }
+    let data = fs::read(path).map_err(|e| {
+        if lang.is_zh() {
+            format!("读不了这个文件: {e}")
+        } else {
+            format!("cannot read this file: {e}")
+        }
+    })?;
+    if data.is_empty() {
+        return Err(pick(
+            lang,
+            "文件是空的（0 字节），不是压缩包",
+            "the file is empty (0 bytes), not an archive",
+        )
+        .into());
+    }
+    inspect(file, &data, max_ratio, lang)
+}
+
+/// Exit-2 JSON payload (CLI `--json` and MCP `isError` share it):
+/// a block-verdict report skeleton plus an `error` field.
+pub(crate) fn error_report_json(file: &str, msg: &str) -> String {
+    let report = Report {
+        file: file.to_string(),
+        format: "unknown",
+        entries: 0,
+        total_uncompressed: 0,
+        total_compressed: 0,
+        findings: Vec::new(),
+        exit_override: Some(2),
+    };
+    let mut s = report_json(&report);
+    s = s.replace("\"verdict\":\"ok\"", "\"verdict\":\"block\"");
+    s.pop();
+    s.push_str(&format!(",\"error\":{}}}", json_str(msg)));
+    s
+}
+
 /// 解析错误：退出码 2。--json 时仍输出合法 JSON，方便 agent 处理。
 fn parse_error(opts: &Opts, msg: &str) -> u8 {
     if opts.json {
-        let report = Report {
-            file: opts.file.clone(),
-            format: "unknown",
-            entries: 0,
-            total_uncompressed: 0,
-            total_compressed: 0,
-            findings: Vec::new(),
-            exit_override: Some(2),
-        };
-        let mut s = report_json(&report);
-        s = s.replace("\"verdict\":\"ok\"", "\"verdict\":\"block\"");
-        s.pop();
-        s.push_str(&format!(",\"error\":{}}}", json_str(msg)));
-        println!("{s}");
+        println!("{}", error_report_json(&opts.file, msg));
     } else {
         eprintln!("{}: {msg}", pick(opts.lang, "没法检查", "cannot check"));
         eprintln!(
@@ -1987,7 +2001,7 @@ fn json_str(s: &str) -> String {
     out
 }
 
-fn report_json(r: &Report) -> String {
+pub(crate) fn report_json(r: &Report) -> String {
     let mut out = String::new();
     out.push_str("{\"tool\":\"unpackvet\"");
     out.push_str(&format!(",\"version\":{}", json_str(VERSION)));

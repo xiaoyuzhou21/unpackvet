@@ -1,169 +1,157 @@
-# MCP interface (draft — not yet implemented)
+# MCP 接口 / MCP interface
 
-> **Status: roadmap / design draft.** unpackvet does **not** currently
-> ship an MCP (Model Context Protocol) server. This document describes
-> the intended interface so agent-tooling authors can plan against it.
-> Nothing here is callable today; use the CLI
-> (`unpackvet check <file> --json`, see [../SKILL.md](../SKILL.md))
-> until an MCP mode lands in a tagged release.
+> **状态：已实现（v0.1.3 起）。** `unpackvet mcp` 是 stdio 传输的
+> MCP（Model Context Protocol）服务器，只暴露一个只读工具
+> `check_archive`。它与 CLI 共用同一套检查：相同的检查项、相同的
+> finding code、相同的结论——MCP 只是传输层，不是第二套实现。
+>
+> **Status: implemented since v0.1.3.** `unpackvet mcp` is an MCP
+> server over stdio exposing one read-only tool, `check_archive`.
+> Same checks, same finding codes, same verdicts as the CLI — MCP
+> is a transport, not a second implementation.
 
-## Why MCP
+## 中文
 
-The CLI contract (JSON report + exit codes `0`/`1`/`2`) already works
-as an agent gate. An MCP server mode would let MCP-native agent hosts
-call the same check as a typed tool, without shelling out or parsing
-exit codes. The semantics must stay identical to the CLI: same checks,
-same finding codes, same verdicts. MCP is a transport, not a second
-implementation.
+### 启动与配置
 
-## Planned transport
-
-- stdio transport, launched as `unpackvet mcp` (subcommand name to be
-  confirmed at implementation time).
-- Read-only: the server only reads the archive file it is asked to
-  check. It exposes no extraction, write, or execute capability, and
-  no tool that modifies the filesystem.
-
-## Tool: `check_archive`
-
-Checks one archive before extraction and returns the same report the
-CLI emits with `--json`.
-
-### Input schema (draft)
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "path": {
-      "type": "string",
-      "description": "Path to the archive file to check (ZIP or uncompressed TAR; compressed TAR/RAR/7z unsupported). Read-only; the file is never modified."
-    },
-    "max_ratio": {
-      "type": "number",
-      "exclusiveMinimum": 0,
-      "description": "Optional. Flag entries/archives whose uncompressed:compressed ratio exceeds this value (BOMB_RATIO). Defaults to the CLI default."
-    }
-  },
-  "required": ["path"],
-  "additionalProperties": false
-}
+```sh
+unpackvet mcp            # stdio；语言跟随 locale
+unpackvet mcp --lang zh  # 工具说明/instructions 用中文
+unpackvet mcp --lang en  # English descriptions
 ```
 
-### Output schema (draft)
-
-The structured result mirrors the CLI JSON report field-for-field:
+在支持 MCP 的 agent 宿主里，把它配成一个 stdio 服务器即可，例如：
 
 ```json
 {
-  "type": "object",
-  "properties": {
-    "tool":               { "type": "string", "const": "unpackvet" },
-    "version":            { "type": "string" },
-    "file":               { "type": "string" },
-    "format":             { "type": "string", "enum": ["zip", "tar", "unsupported", "unknown"] },
-    "entries":            { "type": "integer", "minimum": 0 },
-    "total_uncompressed": { "type": "integer", "minimum": 0 },
-    "total_compressed":   { "type": "integer", "minimum": 0 },
-    "verdict":            { "type": "string", "enum": ["ok", "warn", "block"] },
-    "findings": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "properties": {
-          "severity":   { "type": "string", "enum": ["info", "warn", "high", "critical"] },
-          "code":       { "type": "string" },
-          "entry":      { "type": "string" },
-          "message":    { "type": "string" },
-          "suggestion": { "type": "string" },
-          "preview":    { "type": "string" }
-        },
-        "required": ["severity", "code", "entry", "message", "suggestion"],
-        "additionalProperties": false
-      }
+  "mcpServers": {
+    "unpackvet": {
+      "command": "unpackvet",
+      "args": ["mcp", "--lang", "zh"]
     }
-  },
-  "required": ["tool", "version", "file", "format", "entries",
-               "total_uncompressed", "total_compressed", "verdict", "findings"],
-  "additionalProperties": false
-}
-```
-
-`findings[].code` values are the stable codes documented in the
-README's checks table (`PATH_TRAVERSAL`, `ABSOLUTE_PATH`,
-`SYMLINK`, `HARDLINK`,
-`BOMB_RATIO`, `LONG_PATH`, `UNSUPPORTED_FORMAT`, `ENCRYPTED`,
-`DOUBLE_EXTENSION`, `EXECUTABLE`, `NESTED_ARCHIVE`,
-`CASE_COLLISION`, `DUPLICATE_ENTRY`, `WINDOWS_RESERVED`,
-`BIDI_SPOOF`, `CONTROL_CHARS`, `ENCODING_LEGACY`). `preview` is present only when a decoded entry
-name can be offered (mainly `ENCODING_LEGACY`).
-
-### Verdict / exit-code correspondence
-
-| CLI exit code | MCP result |
-| ------------- | ---------- |
-| `0` | Successful result, `verdict` is `"ok"` or `"warn"`. |
-| `1` | Successful result, `verdict` is `"block"`. A blocked archive is a normal result, **not** a tool error — the agent must read the findings and stop. |
-| `2` | Tool error (`isError: true`) with a message explaining the usage/parse failure. Nothing was verified; agents must treat this as "unknown", never as a pass. |
-
-### Example call (illustrative)
-
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "check_archive",
-    "arguments": { "path": "/home/user/Downloads/downloads.zip" }
   }
 }
 ```
 
-Example result content (the `verdict: "block"` case):
+只读保证：服务器只读取被要求体检的那一个压缩包文件。没有解压、
+写入、执行工具，也不会修改被检查的文件。单条协议消息上限 1 MiB，
+超限返回解析错误且服务器继续运行。
+
+### 工具 `check_archive`
+
+解压前只读体检一个 ZIP / 未压缩 TAR，返回与 CLI `--json` 完全
+相同的报告（同时放在 `content[0].text` 与 `structuredContent`）。
+
+输入：
+
+| 参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `path` | string，必填 | 要体检的压缩包路径（ZIP 或未压缩 TAR；压缩 TAR/RAR/7z 不支持，见下） |
+| `max_ratio` | number，可选 | 未压缩:压缩比例超过此值报 `BOMB_RATIO`，默认 100，与 CLI 相同 |
+
+未知参数、缺 `path`、`max_ratio` 非正数都会以 `isError: true`
+返回，不会悄悄忽略。
+
+输出即 CLI JSON 报告：`tool`、`version`、`file`、`format`
+（`zip`/`tar`/`unsupported`/`unknown`）、`entries`、
+`total_uncompressed`、`total_compressed`、`verdict`
+（`ok`/`warn`/`block`）、`findings[]`（`severity`/`code`/`entry`/
+`message`/`suggestion`，可选 `preview`）。工具的 `outputSchema`
+在 `tools/list` 里声明了同一结构。finding code 的完整表见
+[README.zh-CN.md](../README.zh-CN.md)「检查项」。
+
+### 结论与退出码对应（agent 必须遵守）
+
+| CLI 退出码 | MCP 结果 | agent 动作 |
+| --- | --- | --- |
+| `0` | 成功结果，`verdict` 为 `ok` 或 `warn` | 可解压；`warn` 要把警告告诉用户 |
+| `1` | 成功结果，`verdict` 为 `block` | **不要解压**。拦截是正常结果，不是工具错误 |
+| `2` | `isError: true`（不支持格式/损坏/读不了，报告仍附带） | **不要解压**。没查成 = 未知，不是安全 |
+
+`ok` 不等于安全：unpackvet 查结构、不查内容，不是杀毒软件。
+[SKILL.md](../SKILL.md) 的规则在 MCP 下同样适用。
+
+### 协议细节
+
+- stdio 传输，逐行 JSON-RPC 2.0；stdout 只走协议消息。
+- `initialize`（旧版协议版本协商）、`ping`、`tools/list`、
+  `tools/call`；通知（`notifications/*`）不回复。
+- 工具带注解：`readOnlyHint: true`、`destructiveHint: false`、
+  `idempotentHint: true`、`openWorldHint: false`。
+
+## English
+
+### Launch and configuration
+
+```sh
+unpackvet mcp            # stdio; language follows the locale
+unpackvet mcp --lang en  # English tool descriptions/instructions
+unpackvet mcp --lang zh  # Chinese descriptions
+```
+
+Configure it as a stdio server in any MCP-capable agent host:
 
 ```json
 {
-  "tool": "unpackvet",
-  "version": "0.1.1",
-  "file": "/home/user/Downloads/downloads.zip",
-  "format": "zip",
-  "entries": 128,
-  "total_uncompressed": 104857600,
-  "total_compressed": 5242880,
-  "verdict": "block",
-  "findings": [
-    {
-      "severity": "critical",
-      "code": "PATH_TRAVERSAL",
-      "entry": "../../etc/cron.d/evil",
-      "message": "Entry path escapes the extraction directory.",
-      "suggestion": "Do not extract; obtain the archive from a trusted source."
+  "mcpServers": {
+    "unpackvet": {
+      "command": "unpackvet",
+      "args": ["mcp", "--lang", "en"]
     }
-  ]
+  }
 }
 ```
 
-## Agent behaviour contract
+Read-only by construction: the server only reads the one archive
+file it is asked to check. There is no extract/write/execute tool,
+and the checked file is never modified. One protocol message is
+capped at 1 MiB; an oversized line gets a parse error and the
+server keeps running.
 
-The rules in [../SKILL.md](../SKILL.md) apply unchanged over MCP:
-check before extracting, `verdict: "block"` means stop and report,
-tool error means "unchecked" and also means stop, and a suspicious
-archive is never auto-extracted to "see what's inside".
+### Tool: `check_archive`
 
-## Open questions for implementation
+Read-only pre-extraction check of one ZIP / uncompressed TAR
+archive; returns exactly the report the CLI emits with `--json`
+(both as `content[0].text` and as `structuredContent`).
 
-- Exact subcommand/flag to start the server (`unpackvet mcp` vs
-  `unpackvet --mcp`), and whether to also offer an HTTP transport
-  (current inclination: stdio only, to keep the read-only surface
-  minimal).
-- Whether `path` should be restricted to a configured root directory
-  when the host supports roots, to avoid the tool being used as a
-  general filesystem probe.
-- Versioning: the output schema above tracks the CLI JSON schema;
-  breaking changes to either will be called out in `CHANGELOG.md`.
+Input:
 
-## Roadmap placement
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `path` | string, required | Archive to check (ZIP or uncompressed TAR; compressed TAR/RAR/7z unsupported) |
+| `max_ratio` | number, optional | Flag `BOMB_RATIO` above this uncompressed:compressed ratio; default 100, as in the CLI |
 
-MCP mode is planned **after** the v0.1 CLI contract ships and
-stabilises. It is not part of the first release, and this draft may
-change before implementation. Feedback on the schema is welcome via
-issues in the meantime.
+Unknown arguments, a missing `path`, or a non-positive
+`max_ratio` return `isError: true` — never silently ignored.
+
+The output is the CLI JSON report: `tool`, `version`, `file`,
+`format` (`zip`/`tar`/`unsupported`/`unknown`), `entries`,
+`total_uncompressed`, `total_compressed`, `verdict`
+(`ok`/`warn`/`block`), and `findings[]`
+(`severity`/`code`/`entry`/`message`/`suggestion`, optional
+`preview`). The tool's `outputSchema` in `tools/list` declares the
+same shape. See the checks table in [README.md](../README.md) for
+every finding code.
+
+### Verdict / exit-code correspondence (agents must obey)
+
+| CLI exit | MCP result | Agent action |
+| --- | --- | --- |
+| `0` | Successful result, `verdict` `ok` or `warn` | May extract; surface `warn` findings to the user |
+| `1` | Successful result, `verdict` `block` | **Do not extract.** A block is a normal result, not a tool error |
+| `2` | `isError: true` (unsupported/corrupt/unreadable; report still attached) | **Do not extract.** Unchecked means unknown, never safe |
+
+`ok` does not mean safe: unpackvet checks structure, not contents,
+and is not antivirus. The rules in [SKILL.md](../SKILL.md) apply
+unchanged over MCP.
+
+### Protocol details
+
+- stdio transport, newline-delimited JSON-RPC 2.0; stdout carries
+  protocol messages only.
+- `initialize` (legacy protocol-version negotiation), `ping`,
+  `tools/list`, `tools/call`; notifications (`notifications/*`)
+  get no reply.
+- Tool annotations: `readOnlyHint: true`,
+  `destructiveHint: false`, `idempotentHint: true`,
+  `openWorldHint: false`.

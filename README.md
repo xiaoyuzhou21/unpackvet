@@ -10,7 +10,7 @@
 [![Release](https://img.shields.io/github/v/release/xiaoyuzhou21/unpackvet)](https://github.com/xiaoyuzhou21/unpackvet/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**~568 KiB · read-only · ZIP + uncompressed TAR · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**~610 KiB · read-only · ZIP + uncompressed TAR · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
 `unpackvet` is a small, read-only pre-extraction checker for ZIP and
 uncompressed TAR archives. It inspects archive metadata — entry names,
@@ -29,7 +29,7 @@ exit code before any extraction step.
 
 Drag a ZIP/TAR archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, GBK filename mojibake. Never extracts, never modifies the file.
 
-**[⬇️ Download the desktop app (app-v0.1.2)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/app-v0.1.2)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
+**[⬇️ Download the desktop app (app-v0.1.3)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/app-v0.1.3)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
 
 ## Install (one line / let your AI do it / manual)
 
@@ -69,10 +69,12 @@ unpackvet replaces exactly one slice of the archive workflow: the
 
 ## Status
 
-v0.1.2 — bilingual interface (`--lang zh|en`, locale-following by
-default). Binary size: 581,264 bytes (~568 KiB), the v0.1.2 Linux
-x86_64 release asset (2026-12-28). Other platforms will differ; we
-won't quote a number we haven't measured.
+v0.1.3 — MCP server mode (`unpackvet mcp`, read-only
+`check_archive` tool, same checks as the CLI; see
+[docs/mcp.md](docs/mcp.md)); bilingual interface (`--lang zh|en`,
+locale-following by default). Binary size: 624,448 bytes
+(~610 KiB), measured on a local Linux x86_64 release build
+(2026-12-28). Other platforms will differ.
 
 ## Install
 
@@ -99,6 +101,7 @@ your device. The demo implements a simplified subset of the CLI rules.
 
 ```sh
 unpackvet check <file> [--json] [--max-ratio N] [--lang zh|en]
+unpackvet mcp [--lang zh|en]   # MCP server (stdio, read-only check_archive)
 ```
 
 | Option          | Meaning                                                                 |
@@ -160,7 +163,7 @@ unpackvet check examples/evil.zip --json --lang en
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -251,8 +254,10 @@ case $? in
 esac
 ```
 
-For AI-agent usage rules, see [SKILL.md](SKILL.md). A draft MCP
-interface (not yet implemented) is described in [docs/mcp.md](docs/mcp.md).
+For AI-agent usage rules, see [SKILL.md](SKILL.md). MCP hosts can
+use `unpackvet mcp` directly (stdio, read-only `check_archive`;
+both `block` and `isError` mean do not extract) — configuration
+and semantics in [docs/mcp.md](docs/mcp.md).
 
 Sample archives live in [examples/](examples/)
 (`normal.zip`, `evil.zip`, `gbk.zip`, `bomb.zip`, `link.tar`, plus the
@@ -261,9 +266,10 @@ generator script).
 ## Roadmap
 
 - Later, if there is demand: recursive checking of nested archives,
-  configurable severity thresholds, an MCP server mode
-  (see [docs/mcp.md](docs/mcp.md)), and possibly more formats
-  (compressed TAR, RAR, 7z are explicitly **not** in v0.1).
+  configurable severity thresholds, and possibly more formats
+  (compressed TAR, RAR, 7z are currently unsupported and reported
+  as `UNSUPPORTED_FORMAT`, never pretended checked). The MCP
+  server mode landed in v0.1.3 ([docs/mcp.md](docs/mcp.md)).
 
 ## Series
 
