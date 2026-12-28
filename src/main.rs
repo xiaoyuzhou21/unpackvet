@@ -162,6 +162,10 @@ struct Entry {
     is_dir: bool,
     is_symlink: bool,
     is_hardlink: bool,
+    /// 特殊文件类型（设备/FIFO/socket），解压时可能创建危险节点。
+    special_file: Option<&'static str>, // char | block | fifo | socket
+    /// setuid/setgid 位：解压后运行可能提权。
+    setuid: bool,
     link_target: Option<String>,
     encrypted: bool,
     compressed: u64,
@@ -221,7 +225,8 @@ unpackvet — 解压前体检（Archive preflight）
 
 说明:
   在解压之前只读检查 ZIP / TAR 压缩包，永不解压、永不写文件。
-  检查项: 路径穿越、绝对路径、符号/硬链接、解压炸弹比例、嵌套包、
+  检查项: 路径穿越、绝对路径、符号/硬链接、链接写穿、设备/FIFO 等
+  特殊文件、setuid/setgid、解压炸弹比例、嵌套包、
   双扩展名伪装、双向文本伪装、控制字符、大小写冲突、
   Windows 保留名/超长路径、重复条目、加密条目、中文文件名乱码（GBK 编码推断预览）。
 
@@ -259,7 +264,8 @@ LANGUAGE:
 ABOUT:
   Read-only check of ZIP / TAR archives before extraction. Never
   extracts, never writes files. Checks: path traversal, absolute
-  paths, symlinks/hardlinks, decompression-bomb ratios, nested
+  paths, symlinks/hardlinks, write-through-link entries, device/FIFO
+  special files, setuid/setgid bits, decompression-bomb ratios, nested
   archives, double-extension disguises, bidirectional-text spoofing,
   control characters, case collisions, Windows reserved names and
   over-long paths, duplicate entries, encrypted entries, and legacy
@@ -961,6 +967,13 @@ fn parse_zip(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
         let (name, _) = decode_zip_name(&raw_name, utf8_flag);
         let unix_mode = ext_attrs >> 16;
         let is_symlink = unix_mode & 0o170000 == 0o120000;
+        let special_file = match unix_mode & 0o170000 {
+            0o020000 => Some("char"),
+            0o060000 => Some("block"),
+            0o010000 => Some("fifo"),
+            0o140000 => Some("socket"),
+            _ => None,
+        };
         let is_dir = name.ends_with('/') || name.ends_with('\\');
 
         entries.push(Entry {
@@ -970,6 +983,8 @@ fn parse_zip(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
             is_dir,
             is_symlink,
             is_hardlink: false,
+            special_file,
+            setuid: unix_mode & 0o6000 != 0,
             link_target: None, // ZIP 链接目标在数据区，体检不解压故不读
             encrypted: flags & 0x0001 != 0,
             compressed,
@@ -1173,6 +1188,7 @@ fn parse_tar(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
             String::from_utf8_lossy(name_raw).into_owned()
         };
         let size = tar_octal(block, 124, 12, lang)?;
+        let mode = tar_octal(block, 100, 8, lang).unwrap_or(0);
         let typeflag = block[156];
         let link_raw = tar_field(block, 157, 100);
         let mut link_target = if link_raw.is_empty() {
@@ -1273,6 +1289,13 @@ fn parse_tar(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
                     is_dir: typeflag == b'5' || name.ends_with('/'),
                     is_symlink: typeflag == b'2',
                     is_hardlink: typeflag == b'1',
+                    special_file: match typeflag {
+                        b'3' => Some("char"),
+                        b'4' => Some("block"),
+                        b'6' => Some("fifo"),
+                        _ => None,
+                    },
+                    setuid: mode & 0o6000 != 0,
                     link_target,
                     encrypted: false,
                     compressed: eff_size,
@@ -1427,6 +1450,48 @@ fn build_report(
             _ => {
                 folded.insert(key, e.name.as_str());
             }
+        }
+    }
+
+    // 符号链接目录 + 其下条目：解压时后者可能顺着链接写到包外
+    // （与条目顺序无关地判定；合法包不应同时含链接目录和其下文件）。
+    let norm = |n: &str| {
+        n.replace('\\', "/")
+            .trim_start_matches("./")
+            .trim_end_matches('/')
+            .to_string()
+    };
+    let symlink_dirs: Vec<String> = entries
+        .iter()
+        .filter(|e| e.is_symlink)
+        .map(|e| norm(&e.name))
+        .filter(|n| !n.is_empty())
+        .collect();
+    for e in &entries {
+        if e.is_symlink {
+            continue;
+        }
+        let n = norm(&e.name);
+        if let Some(dir) = symlink_dirs.iter().find(|d| {
+            n.len() > d.len() && n.starts_with(d.as_str()) && n.as_bytes()[d.len()] == b'/'
+        }) {
+            findings.push(Finding::new(
+                Severity::High,
+                "LINK_THROUGH",
+                e.name.clone(),
+                if lang.is_zh() {
+                    format!("这个文件在符号链接「{dir}」下面，解压时可能顺着链接写到包外去")
+                } else {
+                    format!(
+                        "this entry sits under the symlink \"{dir}\" and may be written through it, outside the archive"
+                    )
+                },
+                pick(
+                    lang,
+                    "不要解压这个包；先让发送方去掉链接或把文件移出链接目录",
+                    "do not extract this archive; ask the sender to drop the link or move the file out from under it",
+                ),
+            ));
         }
     }
 
@@ -1586,6 +1651,48 @@ fn build_report(
                     lang,
                     "不确定来源时不要解压，或用会拦截链接的工具",
                     "if the source is uncertain, do not extract, or use a tool that blocks links",
+                ),
+            ));
+        }
+        if let Some(kind) = e.special_file {
+            let (zh, en) = match kind {
+                "char" => ("字符设备", "character device"),
+                "block" => ("块设备", "block device"),
+                "fifo" => ("FIFO 管道", "FIFO pipe"),
+                _ => ("socket", "socket"),
+            };
+            findings.push(Finding::new(
+                Severity::High,
+                "SPECIAL_FILE",
+                name.clone(),
+                if lang.is_zh() {
+                    format!("这是特殊文件（{zh}），解压时可能在磁盘上创建设备/管道节点")
+                } else {
+                    format!(
+                        "this is a special file ({en}); extraction may create a device/pipe node on disk"
+                    )
+                },
+                pick(
+                    lang,
+                    "不要解压这个包；普通下载包不该含设备节点，尤其不要用 root 解压",
+                    "do not extract this archive; ordinary downloads should not contain device nodes — never extract it as root",
+                ),
+            ));
+        }
+        if e.setuid {
+            findings.push(Finding::new(
+                Severity::High,
+                "SETUID",
+                name.clone(),
+                pick(
+                    lang,
+                    "这个文件带 setuid/setgid 位，解压后运行可能以文件所有者的权限提权",
+                    "this entry carries setuid/setgid bits; running it after extraction may escalate to the file owner's privileges",
+                ),
+                pick(
+                    lang,
+                    "不要解压/运行；确认这是可信的系统包且你确实需要这个权限位再说",
+                    "do not extract or run it; only reconsider for a trusted system package that genuinely needs these bits",
                 ),
             ));
         }

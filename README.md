@@ -10,13 +10,14 @@
 [![Release](https://img.shields.io/github/v/release/xiaoyuzhou21/unpackvet)](https://github.com/xiaoyuzhou21/unpackvet/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**~610 KiB · read-only · ZIP + uncompressed TAR · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**~614 KiB · read-only · ZIP + uncompressed TAR · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
 `unpackvet` is a small, read-only pre-extraction checker for ZIP and
 uncompressed TAR archives. It inspects archive metadata — entry names,
 links, declared sizes and structure — and reports the things that tend
 to bite *after* extraction: path traversal (Zip-Slip), escaping
-symlinks/hardlinks, decompression-bomb ratios, nested archives,
+symlinks/hardlinks, write-through-link entries, device/FIFO special
+files, setuid/setgid bits, decompression-bomb ratios, nested archives,
 double-extension disguises, case collisions, Windows reserved names,
 and ZIP filenames without a UTF-8 flag that are probably legacy GBK
 Chinese names, with a decoded preview.
@@ -29,7 +30,7 @@ exit code before any extraction step.
 
 Drag a ZIP/TAR archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, GBK filename mojibake. Never extracts, never modifies the file.
 
-**[⬇️ Download the desktop app (app-v0.1.3)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/app-v0.1.3)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
+**[⬇️ Download the desktop app (app-v0.1.4)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/app-v0.1.4)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
 
 ## Install (one line / let your AI do it / manual)
 
@@ -69,11 +70,13 @@ unpackvet replaces exactly one slice of the archive workflow: the
 
 ## Status
 
-v0.1.3 — MCP server mode (`unpackvet mcp`, read-only
+v0.1.4 — red-team gap fixes: special files (device/FIFO/socket),
+setuid/setgid bits, and write-through-symlink-directory entries
+(all high/blocking); MCP server mode (`unpackvet mcp`, read-only
 `check_archive` tool, same checks as the CLI; see
 [docs/mcp.md](docs/mcp.md)); bilingual interface (`--lang zh|en`,
-locale-following by default). Binary size: 624,448 bytes
-(~610 KiB), measured on a local Linux x86_64 release build
+locale-following by default). Binary size: 628,928 bytes
+(~614 KiB), measured on a local Linux x86_64 release build
 (2026-12-28). Other platforms will differ.
 
 ## Install
@@ -163,7 +166,7 @@ unpackvet check examples/evil.zip --json --lang en
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -210,6 +213,9 @@ Field notes:
 | `ABSOLUTE_PATH`            | high     | Entry path is absolute (`/etc/...`, `C:\...`, `\\share\...`).                   |
 | `SYMLINK`                  | warn, **high** if the target is absolute or contains `..` | Symlink entry. In ZIP the target lives in the data region, which unpackvet does not read, so ZIP symlinks are always `warn` (target unseen, never blocking). |
 | `HARDLINK`                 | warn, **high** if the target is absolute or contains `..` | Hardlink entry. |
+| `LINK_THROUGH`             | high   | Entry sits under a symlinked directory; extraction may write through the link, outside the archive (order-independent). |
+| `SPECIAL_FILE`             | high   | Special file: character/block device or FIFO (TAR typeflag or ZIP unix mode), plus socket in ZIP. Extraction may create device/pipe nodes. |
+| `SETUID`                   | high   | Entry carries setuid/setgid bits; running it after extraction may escalate privileges. |
 | `BOMB_RATIO`               | high     | Uncompressed:compressed ratio exceeds `--max-ratio` (decompression-bomb signal). |
 | `ENCRYPTED`                | high     | Entry is encrypted, so its contents cannot be verified before extraction.       |
 | `DOUBLE_EXTENSION`         | high     | Name disguises its real type, e.g. `invoice.pdf.exe` or `photo.jpg.scr`.        |

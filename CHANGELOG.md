@@ -10,6 +10,29 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.1.4] — 2026-12-28
+
+### Added
+
+- Red-team gap fixes — three entry kinds that previously passed
+  with no finding now block (`high`):
+  - `SPECIAL_FILE`: character/block device and FIFO entries
+    (TAR typeflags `3`/`4`/`6`, or ZIP unix-mode type bits;
+    socket `0o140000` in ZIP too). Extraction may create
+    device/pipe nodes on disk.
+  - `SETUID`: setuid/setgid permission bits (TAR mode field or
+    ZIP unix mode). Running such an entry after extraction may
+    escalate to the owner's privileges. Legitimate system
+    tarballs can trip this — that is deliberate for a download
+    gate; the finding says so.
+  - `LINK_THROUGH`: an entry located under a symlinked
+    directory in the same archive, which extraction may write
+    through the link to outside the archive. Judged
+    order-independently; sibling names sharing a prefix
+    (`link2/…` next to `link`) do not false-positive.
+- 2 new CLI tests (37 total) covering all three in TAR and ZIP
+  plus the no-false-positive cases.
+
 ## [0.1.3] — 2026-12-28
 
 ### Added

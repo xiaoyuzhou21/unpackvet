@@ -255,6 +255,7 @@ struct T {
     link: String,
     body: Vec<u8>,
     prefix: String,
+    mode: &'static [u8],
 }
 
 fn t(name: &str, body: &[u8]) -> T {
@@ -264,6 +265,7 @@ fn t(name: &str, body: &[u8]) -> T {
         link: String::new(),
         body: body.to_vec(),
         prefix: String::new(),
+        mode: b"0000644\0",
     }
 }
 
@@ -274,7 +276,7 @@ fn tar_header(e: &T) -> [u8; 512] {
         h[off..off + n].copy_from_slice(&bytes[..n]);
     };
     put(&mut h, 0, e.name.as_bytes());
-    put(&mut h, 100, b"0000644\0");
+    put(&mut h, 100, e.mode);
     put(&mut h, 108, b"0000000\0");
     put(&mut h, 116, b"0000000\0");
     put(&mut h, 124, format!("{:011o} ", e.body.len()).as_bytes());
@@ -563,6 +565,7 @@ fn tar_pax_path_traversal() {
         link: String::new(),
         body: pax_record("path", "../pax-evil.txt"),
         prefix: String::new(),
+        mode: b"0000644\0",
     };
     let bytes = build_tar(&[pax, t("innocent.txt", b"x")]);
     let (code, stdout, _) = run_unpackvet("pax.tar", &bytes, &["--json"]);
@@ -843,4 +846,83 @@ fn lang_json_keys_english_values_follow() {
         }
         assert!(stdout.contains(msg_needle), "{lang}: {stdout}");
     }
+}
+
+#[test]
+fn special_files_and_setuid_blocked() {
+    // TAR 字符设备 / 块设备 / FIFO。
+    for (flag, label) in [(b'3', "char"), (b'4', "block"), (b'6', "fifo")] {
+        let mut e = t("dev/node", b"");
+        e.typeflag = flag;
+        let bytes = build_tar(&[e]);
+        let (code, stdout, _) = run_unpackvet("dev.tar", &bytes, &["--json"]);
+        assert_eq!(code, 1, "{label}: {stdout}");
+        assert!(
+            stdout.contains("\"code\":\"SPECIAL_FILE\""),
+            "{label}: {stdout}"
+        );
+    }
+    // ZIP unix 模式声明 FIFO / socket。
+    for mode in [0o010644u32, 0o140755] {
+        let mut e = z("pipe", b"");
+        e.ext_attrs = mode << 16;
+        let bytes = build_zip(&[e]);
+        let (code, stdout, _) = run_unpackvet("pipe.zip", &bytes, &["--json"]);
+        assert_eq!(code, 1, "{mode:o}: {stdout}");
+        assert!(stdout.contains("SPECIAL_FILE"), "{mode:o}: {stdout}");
+    }
+    // TAR setuid / ZIP setgid。
+    let mut e = t("bin/helper", b"ELF");
+    e.mode = b"0004755\0";
+    let bytes = build_tar(&[e]);
+    let (code, stdout, _) = run_unpackvet("suid.tar", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"code\":\"SETUID\""), "{stdout}");
+
+    let mut e = z("bin/helper", b"ELF");
+    e.ext_attrs = 0o102755 << 16;
+    let bytes = build_zip(&[e]);
+    let (code, stdout, _) = run_unpackvet("sgid.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("SETUID"), "{stdout}");
+
+    // 普通文件不误报。
+    let bytes = build_tar(&[t("bin/helper", b"ELF")]);
+    let (code, stdout, _) = run_unpackvet("ok.tar", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(
+        !stdout.contains("SPECIAL_FILE") && !stdout.contains("SETUID"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn link_through_symlink_dir_blocked() {
+    // 符号链接目录 + 其下文件（链接指向包内相对路径也一样危险：
+    // 解压顺序/工具差异下可能写穿）。
+    let mut link = t("link", b"");
+    link.typeflag = b'2';
+    link.link = "subdir".to_string();
+    let bytes = build_tar(&[link, t("link/evil.txt", b"x")]);
+    let (code, stdout, _) = run_unpackvet("through.tar", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"code\":\"LINK_THROUGH\""), "{stdout}");
+
+    // 顺序反过来同样报。
+    let mut link = t("link", b"");
+    link.typeflag = b'2';
+    link.link = "/tmp".to_string();
+    let bytes = build_tar(&[t("link/evil.txt", b"x"), link]);
+    let (code, stdout, _) = run_unpackvet("through2.tar", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("LINK_THROUGH"), "{stdout}");
+
+    // 同前缀的兄弟目录不是写穿，不误报（只有 SYMLINK warn）。
+    let mut link = t("link", b"");
+    link.typeflag = b'2';
+    link.link = "subdir".to_string();
+    let bytes = build_tar(&[link, t("link2/ok.txt", b"x"), t("subdir/ok.txt", b"x")]);
+    let (code, stdout, _) = run_unpackvet("sibling.tar", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(!stdout.contains("LINK_THROUGH"), "{stdout}");
 }

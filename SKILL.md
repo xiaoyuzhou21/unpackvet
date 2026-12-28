@@ -54,7 +54,7 @@ and do not extract first and check later.
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "file": "downloads.zip",
   "format": "zip",
   "entries": 128,
@@ -94,6 +94,9 @@ and do not extract first and check later.
 | `PATH_TRAVERSAL` | critical | Block. Entry escapes the extraction directory (Zip-Slip). |
 | `SYMLINK` | warn; high if target absolute or contains `..` | High: block. Warn: surface it — in ZIP the target is unseen (data region not read), so ZIP symlinks never block. |
 | `HARDLINK` | warn; high if target absolute or contains `..` | High: block. Warn: surface it. |
+| `LINK_THROUGH` | high | Block. Entry under a symlinked directory may write through the link. |
+| `SPECIAL_FILE` | high | Block. Device/FIFO/socket node; never extract as root. |
+| `SETUID` | high | Block. setuid/setgid bits may escalate privileges when run. |
 | `ABSOLUTE_PATH` | high | Block. Entry would write to an absolute path. |
 | `BOMB_RATIO` | high | Block. Possible decompression bomb. |
 | `LONG_PATH` | warn | Warn; path too long for Windows extraction. |

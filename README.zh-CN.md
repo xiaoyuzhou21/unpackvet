@@ -8,12 +8,13 @@
 [![Release](https://img.shields.io/github/v/release/xiaoyuzhou21/unpackvet)](https://github.com/xiaoyuzhou21/unpackvet/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**约 610 KiB · 只读 · ZIP + 未压缩 TAR · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**约 614 KiB · 只读 · ZIP + 未压缩 TAR · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
 `unpackvet` 是一个小巧、只读的解压前检查工具，面向 ZIP 和**未压缩的**
 TAR 压缩包。它只检查压缩包的元数据——条目名、链接、声明的大小与
 结构——提前报出那些通常在解压之后才爆雷的问题：路径穿越（Zip-Slip）、
-指向包外的符号链接/硬链接、解压炸弹比例、嵌套压缩包、双扩展名伪装、
+指向包外的符号链接/硬链接、链接目录写穿、设备/FIFO 特殊文件、
+setuid/setgid、解压炸弹比例、嵌套压缩包、双扩展名伪装、
 大小写冲突、Windows 保留名，以及 ZIP 里没标 UTF-8、很可能是老式
 GBK 中文编码的文件名（并给出解码后的预览名）。
 
@@ -24,7 +25,7 @@ CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入�
 
 把 ZIP / TAR 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、中文文件名乱码。只读、永不解压、不改原文件。
 
-**[⬇️ 下载桌面 App（app-v0.1.3）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/app-v0.1.3)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
+**[⬇️ 下载桌面 App（app-v0.1.4）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/app-v0.1.4)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
 
 ## 安装（一键 / 让 AI 装 / 手动）
 
@@ -61,9 +62,10 @@ unpackvet 只替代压缩包工作流中的一个切片：**解压前检查**。
 
 ## 状态
 
-v0.1.3——新增 MCP 服务器模式（`unpackvet mcp`，只读工具
-`check_archive`，与 CLI 同一套检查，见 [docs/mcp.md](docs/mcp.md)）；
-界面双语（`--lang zh|en`，默认跟随 locale）。二进制体积 624,448 字节（约 610 KiB），本机 Linux x86_64
+v0.1.4——红队补漏：特殊文件（设备/FIFO/socket）、setuid/setgid、
+符号链接目录写穿三项新检查（均 high 拦截）；MCP 服务器模式
+（`unpackvet mcp`，只读工具 `check_archive`，见 [docs/mcp.md](docs/mcp.md)）；
+界面双语（`--lang zh|en`，默认跟随 locale）。二进制体积 628,928 字节（约 614 KiB），本机 Linux x86_64
 release 构建实测（2026-12-28）；其他平台会有差异。
 
 ## 安装
@@ -145,7 +147,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -191,6 +193,9 @@ unpackvet check examples/evil.zip --json
 | `ABSOLUTE_PATH`            | high   | 条目路径为绝对路径（`/etc/...`、`C:\...`、`\\share\...`）。             |
 | `SYMLINK`                  | warn，目标为绝对路径或含 `..` 时 **high** | 符号链接条目。ZIP 里链接目标在数据区，unpackvet 不读数据区，故 ZIP 符号链接恒为 `warn`（看不到指向哪，不拦截）。 |
 | `HARDLINK`                 | warn，目标为绝对路径或含 `..` 时 **high** | 硬链接条目。                                     |
+| `LINK_THROUGH`             | high   | 条目位于符号链接目录之下，解压时可能顺着链接写到包外（与条目顺序无关地判定）。 |
+| `SPECIAL_FILE`             | high   | 特殊文件：字符/块设备、FIFO（TAR typeflag 或 ZIP unix 模式声明），ZIP 还含 socket。解压可能创建设备/管道节点。 |
+| `SETUID`                   | high   | 条目带 setuid/setgid 权限位，解压后运行可能提权。 |
 | `BOMB_RATIO`               | high   | 未压缩:压缩比例超过 `--max-ratio`（解压炸弹信号）。                      |
 | `ENCRYPTED`                | high   | 条目已加密，解压前无法验证其内容。                                       |
 | `DOUBLE_EXTENSION`         | high   | 文件名伪装真实类型，如 `invoice.pdf.exe`、`photo.jpg.scr`。              |
