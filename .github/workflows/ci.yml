@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to (re)build assets for, e.g. v0.1.6"
+        description: "Existing release tag to (re)build assets for, e.g. v0.1.7"
         required: true
         type: string
 

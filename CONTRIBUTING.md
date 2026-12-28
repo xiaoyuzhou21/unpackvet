@@ -77,10 +77,10 @@ the codebase. (Maintainers: keep this list in sync with issues labelled
 - [ ] **README example audit** — run every command shown in `README.md`
       and `README.zh-CN.md` against a locally built binary and fix any
       output drift.
-- [ ] **More mojibake fixtures** — add filename-encoding test cases:
+- [x] **More mojibake fixtures** — add filename-encoding test cases:
       GBK, Big5, Shift_JIS and EUC-KR names read as Latin-1, plus
       correctly-encoded UTF-8 names that must *not* be flagged.
-- [ ] **Windows reserved-name edge cases** — tests for `con.txt`,
+- [x] **Windows reserved-name edge cases** — tests for `con.txt`,
       `COM0` (not reserved), `aux.` and trailing-space names, and
       reserved names in nested directories.
 - [ ] **Case-collision fixtures** — archives with `a/B.txt` vs `A/b.txt`
@@ -88,7 +88,7 @@ the codebase. (Maintainers: keep this list in sync with issues labelled
       are not detected.
 - [ ] **Double-extension list review** — propose additions/removals to
       the disguise extension pairs, with a real-world example for each.
-- [ ] **`--max-ratio` boundary tests** — ratio exactly at, just below,
+- [x] **`--max-ratio` boundary tests** — ratio exactly at, just below,
       and just above the threshold, for both a single entry and the
       whole archive.
 - [ ] **Human-output polish** — align the text report's columns and

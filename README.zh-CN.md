@@ -17,16 +17,16 @@ TAR 和单文件 gzip（只读头尾、不解压）。它只检查压缩包的�
 指向包外的符号链接/硬链接、链接目录写穿、设备/FIFO 特殊文件、
 setuid/setgid、解压炸弹比例、嵌套压缩包、双扩展名伪装、
 大小写冲突、Windows 保留名，以及 ZIP 里没标 UTF-8、很可能是老式
-GBK 中文编码的文件名（并给出解码后的预览名）。
+编码（GBK/Big5/Shift_JIS/EUC-KR）的文件名（并给出推断解码的预览名）。
 
 它为「当门禁」而设计：人可以在解压下载文件前先跑一遍；AI agent 或
 CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入解压步骤。
 
 ## 桌面 App（不用命令行，直接安装）
 
-把 ZIP / TAR / gzip 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、中文文件名乱码。只读、永不解压、不改原文件。
+把 ZIP / TAR / gzip 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码文件名乱码。只读、永不解压、不改原文件。
 
-**[⬇️ 下载桌面 App（v0.1.6，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.1.6)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
+**[⬇️ 下载桌面 App（v0.1.7，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.1.7)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
 
 ## 安装（一键 / 让 AI 装 / 手动）
 
@@ -66,7 +66,10 @@ unpackvet 只替代压缩包工作流中的一个切片：**解压前检查**。
 
 ## 状态
 
-v0.1.6——Windows 保留名漏检修复（`con .txt` 这类词干带尾空格的名字此前会悄悄放行，现报 `WINDOWS_RESERVED`）；单文件 gzip 体检（只读头尾，`.tar.gz` 仍诚实报不支持）；
+v0.1.7——老式文件名编码推断从只认 GBK 扩到 GBK/Big5/Shift_JIS/EUC-KR
+（启发式预览，finding 里报推测编码；合法 UTF-8 漏标与标了 UTF-8
+却非法两种情况措辞改准）；Windows 保留名漏检修复（`con .txt` 这类
+词干带尾空格的名字现报 `WINDOWS_RESERVED`）；单文件 gzip 体检（只读头尾，`.tar.gz` 仍诚实报不支持）；
 特殊文件/setuid/链接写穿三项红队检查；MCP 服务器模式
 （`unpackvet mcp`，只读工具 `check_archive`，见 [docs/mcp.md](docs/mcp.md)）；
 界面双语（`--lang zh|en`，默认跟随 locale）。二进制体积 638,568 字节（约 624 KiB），本机 Linux x86_64
@@ -151,7 +154,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -186,8 +189,10 @@ unpackvet check examples/evil.zip --json
   分支。
 - `findings[].severity`：`"info" | "warn" | "high" | "critical"`
   （`info` 为契约保留级别，当前检查不产生）。
-- `findings[].preview`：可选；`ENCODING_LEGACY` 时为按 GBK 解码的
+- `findings[].preview`：可选；`ENCODING_LEGACY` 时为按推测的老式编码
+  （GBK/Big5/Shift_JIS/EUC-KR，推测结果写在 `message` 里）解码的
   文件名，与已解码展示的 `entry` 相同，不是「乱码原文与预览对照」。
+  短的纯汉字名在几种编码里都可能成立，推测可能猜错。
 
 ## 检查项
 
@@ -218,7 +223,7 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
 | `WINDOWS_RESERVED`         | warn   | 文件名是 Windows 保留设备名（`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`）、含 Windows 非法字符，或以 Windows 会剥掉的空格/点结尾（词干尾空格也算，如 `con .txt`）。 |
 | `BIDI_SPOOF`               | high   | 文件名含双向文本控制符（U+202A–U+202E、U+2066–U+2069，如 RTLO），能把显示的扩展名视觉调换。方向标记 U+200E/U+200F 不报——在 RTL 语言文件名里是正常用法。 |
 | `CONTROL_CHARS`            | high   | 文件名含控制字符（如 ESC）——在终端列出时可注入转义序列，解压后也是非法/怪异名字。 |
-| `ENCODING_LEGACY`          | warn   | ZIP 条目名非 ASCII 且没标 UTF-8；unpackvet 按 GBK 解码并以 `entry`/`preview` 展示。合法 UTF-8 名只是漏标也会被报——这是已知误报形态。 |
+| `ENCODING_LEGACY`          | warn   | ZIP 条目名非 ASCII 且没标 UTF-8（或标了 UTF-8 却不是合法 UTF-8）；unpackvet 启发式推测 GBK/Big5/Shift_JIS/EUC-KR，消息里报推测编码，解码结果以 `entry`/`preview` 展示。合法 UTF-8 名只是漏标也会被报、但会明说——这是已知误报形态。短名在几种编码里都成立时推测可能猜错。 |
 
 ## 限制（相信结论前先读）
 

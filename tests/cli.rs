@@ -398,6 +398,94 @@ fn gbk_filename_preview() {
 }
 
 #[test]
+fn legacy_filename_encoding_guesses() {
+    // issue #1：Big5 / Shift_JIS / EUC-KR 文件名（无 UTF-8 flag）此前
+    // 一律按 GBK 解码，preview 是错的。现在启发式推断并在消息里报
+    // 推测编码。字节为各编码的真实编码结果，生成代码见 issue。
+    let cases: &[(&str, &[u8], &str, &str)] = &[
+        // 「繁體中文發票.txt」Big5
+        (
+            "big5.zip",
+            &[
+                0xC1, 0x63, 0xC5, 0xE9, 0xA4, 0xA4, 0xA4, 0xE5, 0xB5, 0x6F, 0xB2, 0xBC, b'.', b't',
+                b'x', b't',
+            ],
+            "繁體中文發票.txt",
+            "Big5",
+        ),
+        // 「日本語ファイル.txt」Shift_JIS（含假名）
+        (
+            "sjis.zip",
+            &[
+                0x93, 0xFA, 0x96, 0x7B, 0x8C, 0xEA, 0x83, 0x74, 0x83, 0x40, 0x83, 0x43, 0x83, 0x8B,
+                b'.', b't', b'x', b't',
+            ],
+            "日本語ファイル.txt",
+            "Shift_JIS",
+        ),
+        // 「請求書.txt」Shift_JIS（纯汉字，靠首字节结构先验区分 GBK）
+        (
+            "sjis2.zip",
+            &[0x90, 0xBF, 0x8B, 0x81, 0x8F, 0x91, b'.', b't', b'x', b't'],
+            "請求書.txt",
+            "Shift_JIS",
+        ),
+        // 「한국어파일.txt」EUC-KR
+        (
+            "euckr.zip",
+            &[
+                0xC7, 0xD1, 0xB1, 0xB9, 0xBE, 0xEE, 0xC6, 0xC4, 0xC0, 0xCF, b'.', b't', b'x', b't',
+            ],
+            "한국어파일.txt",
+            "EUC-KR",
+        ),
+    ];
+    for (file, name_bytes, preview, enc) in cases {
+        let mut e = z("placeholder.txt", b"x");
+        e.name = name_bytes.to_vec();
+        e.flags = 0;
+        let bytes = build_zip(&[e]);
+        let (code, stdout, _) = run_unpackvet(file, &bytes, &["--json"]);
+        assert_eq!(code, 0, "warn 不应拦截: {stdout}");
+        assert!(stdout.contains("\"code\":\"ENCODING_LEGACY\""), "{stdout}");
+        assert!(
+            stdout.contains(&format!("\"preview\":\"{preview}\"")),
+            "{enc} preview 应为 {preview}: {stdout}"
+        );
+        assert!(stdout.contains(enc), "消息应报推测编码 {enc}: {stdout}");
+        assert!(stdout.contains("\"verdict\":\"warn\""), "{stdout}");
+    }
+}
+
+#[test]
+fn unflagged_utf8_and_invalid_flagged_utf8() {
+    // 合法 UTF-8 只是漏标 flag：仍报 ENCODING_LEGACY（已知形态），
+    // 但消息要说清字节本身是 UTF-8，不再误称 GBK。
+    let mut e = z("中文报告.txt", b"x");
+    e.flags = 0;
+    let bytes = build_zip(&[e]);
+    let (code, stdout, _) = run_unpackvet("utf8noflag.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("ENCODING_LEGACY"), "{stdout}");
+    assert!(stdout.contains("\"preview\":\"中文报告.txt\""), "{stdout}");
+    assert!(stdout.contains("字节本身是合法 UTF-8"), "{stdout}");
+    assert!(!stdout.contains("GBK"), "{stdout}");
+
+    // 标了 UTF-8 却不是合法 UTF-8：消息不能再说「没标」。
+    let mut e = z("placeholder.txt", b"x");
+    e.name = vec![0xC3, 0x28, b'.', b't', b'x', b't'];
+    e.flags = 0x0800;
+    let bytes = build_zip(&[e]);
+    let (code, stdout, _) = run_unpackvet("badutf8.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("ENCODING_LEGACY"), "{stdout}");
+    assert!(
+        stdout.contains("标了 UTF-8 编码，但字节不是合法 UTF-8"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn utf8_filename_no_encoding_finding() {
     let bytes = build_zip(&[z("中文报告.txt", b"x")]); // 带 UTF-8 flag
     let (code, stdout, _) = run_unpackvet("utf8.zip", &bytes, &["--json"]);

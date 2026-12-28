@@ -53,13 +53,13 @@ unpackvet check suspicious.zip --max-ratio 50
 | `NESTED_ARCHIVE` | warn | 条目本身是压缩包，解压它之前应递归检查 / nested archive |
 | `DUPLICATE_ENTRY` | warn | 同一条目路径出现多次，后者静默覆盖前者 / duplicate entry path |
 | `WINDOWS_RESERVED` | warn | Windows 保留设备名、非法字符、或以空格/点结尾 / Windows-reserved or illegal name |
-| `ENCODING_LEGACY` | warn | ZIP 条目名非 ASCII 且未标 UTF-8，按 GBK 解码展示；合法 UTF-8 漏标也会报（已知误报形态）/ legacy-encoded name, GBK preview |
+| `ENCODING_LEGACY` | warn | ZIP 条目名非 ASCII 且未标 UTF-8（或标了却非法），启发式推测 GBK/Big5/Shift_JIS/EUC-KR 并在消息里报推测编码，解码展示；合法 UTF-8 漏标也会报并明说（已知误报形态），短名推测可能猜错 / legacy-encoded name, guessed-encoding preview |
 
 ## JSON 报告与退出码 / JSON report & exit codes
 
 `--json` 输出单行 JSON：结论 `verdict`、条目统计与
 `findings[]`（每条含 `code`、`severity`、`entry` 与本地化
-说明；`ENCODING_LEGACY` 另带 GBK 解码 `preview`）。JSON
+说明；`ENCODING_LEGACY` 另带推测编码解码的 `preview`）。JSON
 字段名恒英文，值随 `--lang zh|en`。完整字段以 README 的
 JSON 示例（真实捕获）为准，字段只增不改名，消费方须容忍
 未知字段与未知 finding 编号。

@@ -10,6 +10,30 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.1.7] — 2026-12-28
+
+### Added
+
+- `ENCODING_LEGACY` filename-encoding guess widened from GBK-only to
+  GBK / Big5 / Shift_JIS / EUC-KR (issue #1): cross-decoding signals
+  (halfwidth katakana, kana/hangul in the wrong candidate, byte
+  structure priors) pick the most plausible legacy encoding, the
+  finding names the guess, and `preview` shows that decoding —
+  previously Big5/Shift_JIS/EUC-KR names got a wrong GBK preview.
+  The guess is heuristic and can be wrong for short kanji/hanzi-only
+  names valid in several encodings; ties keep the historical GBK
+  preference. 2 new CLI tests (43 total).
+  老式文件名编码推断扩到 GBK/Big5/Shift_JIS/EUC-KR，finding 报
+  推测编码；此前非 GBK 老式名预览是错的。推测可能猜错，文档已明说。
+
+### Fixed
+
+- `ENCODING_LEGACY` wording: a valid UTF-8 name that merely lacks
+  the flag is now reported as exactly that (not "probably GBK"),
+  and a name flagged UTF-8 whose bytes are not valid UTF-8 no
+  longer claims the flag is missing.
+  合法 UTF-8 漏标、标了 UTF-8 却非法两种情况措辞改准。
+
 ## [0.1.6] — 2026-12-28
 
 ### Fixed

@@ -36,8 +36,8 @@ use crate::{check_path, error_report_json, pick, report_json, Lang, DEFAULT_MAX_
 
 const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MODERN_VERSION: &str = "2026-07-28";
-const INSTRUCTIONS_ZH: &str = "解压前先体检压缩包：check_archive 只读检查 ZIP/未压缩 TAR/单文件 gzip（路径穿越、链接逃逸、解压炸弹、双扩展名伪装、GBK 乱码等），返回与 CLI --json 相同的报告。verdict 为 block 时不要解压；isError 表示没查成（未知），同样不要解压。ok 不等于安全。服务器没有解压/写入/执行工具。";
-const INSTRUCTIONS_EN: &str = "Vet an archive before extracting it: check_archive read-only checks ZIP / uncompressed TAR / single-file gzip (path traversal, escaping links, decompression bombs, double-extension disguises, GBK mojibake, …) and returns the same report as the CLI --json. On verdict block, do not extract; isError means unchecked (unknown) — also do not extract. ok does not mean safe. The server has no extract/write/execute tool.";
+const INSTRUCTIONS_ZH: &str = "解压前先体检压缩包：check_archive 只读检查 ZIP/未压缩 TAR/单文件 gzip（路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码乱码等），返回与 CLI --json 相同的报告。verdict 为 block 时不要解压；isError 表示没查成（未知），同样不要解压。ok 不等于安全。服务器没有解压/写入/执行工具。";
+const INSTRUCTIONS_EN: &str = "Vet an archive before extracting it: check_archive read-only checks ZIP / uncompressed TAR / single-file gzip (path traversal, escaping links, decompression bombs, double-extension disguises, legacy-encoding mojibake, …) and returns the same report as the CLI --json. On verdict block, do not extract; isError means unchecked (unknown) — also do not extract. ok does not mean safe. The server has no extract/write/execute tool.";
 
 fn result(id: Value, value: Value) -> Value {
     Value::Obj(vec![

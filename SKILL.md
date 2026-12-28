@@ -54,7 +54,7 @@ and do not extract first and check later.
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "file": "downloads.zip",
   "format": "zip",
   "entries": 128,
@@ -79,8 +79,11 @@ and do not extract first and check later.
   Branch on `code`, not on `message` text.
 - `findings[].preview`: optional decoded filename, mainly for
   `ENCODING_LEGACY`. When present, show the user both the raw entry
-  name (`entry` is already shown GBK-decoded and `preview` equals it;
-  a UTF-8 name merely missing the flag also triggers this) and let
+  name (`entry` is already shown decoded with the guessed legacy
+  encoding — GBK/Big5/Shift_JIS/EUC-KR, named in `message` — and
+  `preview` equals it; a UTF-8 name merely missing the flag also
+  triggers this, worded as such; the guess can be wrong for short
+  names) and let
   them choose the extraction encoding; do not silently rename.
 - `--max-ratio N` tightens/loosens the decompression-bomb threshold.
   Only change it when the user asks or the archive is a known

@@ -20,8 +20,8 @@ to bite *after* extraction: path traversal (Zip-Slip), escaping
 symlinks/hardlinks, write-through-link entries, device/FIFO special
 files, setuid/setgid bits, decompression-bomb ratios, nested archives,
 double-extension disguises, case collisions, Windows reserved names,
-and ZIP filenames without a UTF-8 flag that are probably legacy GBK
-Chinese names, with a decoded preview.
+and ZIP filenames without a UTF-8 flag that are probably legacy-encoded
+(GBK/Big5/Shift_JIS/EUC-KR), with a decoded preview.
 
 It is built to be used as a gate: a human runs it before extracting a
 download, and an AI agent or CI job runs it with `--json` and obeys the
@@ -29,9 +29,9 @@ exit code before any extraction step.
 
 ## Desktop app (no command line, direct install)
 
-Drag a ZIP/TAR/gzip archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, GBK filename mojibake. Never extracts, never modifies the file.
+Drag a ZIP/TAR/gzip archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, legacy-encoding filename mojibake. Never extracts, never modifies the file.
 
-**[⬇️ Download the desktop app (v0.1.6, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.1.6)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
+**[⬇️ Download the desktop app (v0.1.7, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.1.7)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
 
 ## Install (one line / let your AI do it / manual)
 
@@ -75,7 +75,12 @@ unpackvet replaces exactly one slice of the archive workflow: the
 
 ## Status
 
-v0.1.6 — Windows reserved-name false-negative fix (`con .txt`-style names, whose stem carries a trailing space Windows strips, used to pass silently; now flagged `WINDOWS_RESERVED`); single-file gzip vetting (header/trailer only; `.tar.gz`
+v0.1.7 — legacy filename-encoding guess widened from GBK-only to
+GBK/Big5/Shift_JIS/EUC-KR (heuristic preview, guessed encoding named
+in the finding; unflagged-but-valid UTF-8 and flagged-but-invalid
+UTF-8 now worded accurately); Windows reserved-name false-negative
+fix (`con .txt`-style names now flagged `WINDOWS_RESERVED`);
+single-file gzip vetting (header/trailer only; `.tar.gz`
 still honestly unsupported); special-file/setuid/link-through
 red-team checks; MCP server mode (`unpackvet mcp`, read-only
 `check_archive` tool, same checks as the CLI; see
@@ -171,7 +176,7 @@ unpackvet check examples/evil.zip --json --lang en
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -207,8 +212,11 @@ Field notes:
 - `findings[].severity`: `"info" | "warn" | "high" | "critical"`
   (`info` is reserved in the contract; no current check emits it).
 - `findings[].preview`: optional; for `ENCODING_LEGACY` it holds the
-  filename decoded as GBK — the same string as `entry`, which is
-  already shown decoded. It is not a raw-vs-decoded pair.
+  filename decoded with the guessed legacy encoding
+  (GBK/Big5/Shift_JIS/EUC-KR, named in `message`) — the same string
+  as `entry`, which is already shown decoded. It is not a
+  raw-vs-decoded pair, and the guess can be wrong for short
+  kanji/hanzi-only names that look valid in several encodings.
 
 ## Checks
 
@@ -239,7 +247,7 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 | `WINDOWS_RESERVED`         | warn     | Name is a Windows reserved device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`), contains Windows-illegal characters, or ends in a space/dot Windows will strip (a trailing space on the stem counts too, e.g. `con .txt`). |
 | `BIDI_SPOOF`               | high     | Name contains bidirectional-text controls (U+202A–U+202E, U+2066–U+2069, e.g. RTLO) that can visually swap the displayed extension. Direction marks U+200E/U+200F are not flagged — they are normal in RTL-language filenames. |
 | `CONTROL_CHARS`            | high     | Name contains control characters (e.g. ESC) — terminal-escape injection when listed, and an illegal/odd name after extraction. |
-| `ENCODING_LEGACY`          | warn     | ZIP entry name is non-ASCII without the UTF-8 flag; unpackvet decodes it as GBK and shows the result as `entry`/`preview`. A correctly-encoded UTF-8 name that merely lacks the flag will also be flagged — that is a known false-positive shape. |
+| `ENCODING_LEGACY`          | warn     | ZIP entry name is non-ASCII without the UTF-8 flag (or flagged UTF-8 but not valid UTF-8); unpackvet guesses GBK/Big5/Shift_JIS/EUC-KR heuristically, names the guess in the message, and shows the decoded result as `entry`/`preview`. A valid UTF-8 name that merely lacks the flag is also flagged, worded as such — a known false-positive shape. The guess can be wrong for short names valid in several encodings. |
 
 ## Limitations (read this before trusting a verdict)
 

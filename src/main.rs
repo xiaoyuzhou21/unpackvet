@@ -228,7 +228,7 @@ unpackvet — 解压前体检（Archive preflight）
   检查项: 路径穿越、绝对路径、符号/硬链接、链接写穿、设备/FIFO 等
   特殊文件、setuid/setgid、解压炸弹比例、嵌套包、
   双扩展名伪装、双向文本伪装、控制字符、大小写冲突、
-  Windows 保留名/超长路径、重复条目、加密条目、中文文件名乱码（GBK 编码推断预览）。
+  Windows 保留名/超长路径、重复条目、加密条目、老式编码文件名乱码（GBK/Big5/Shift_JIS/EUC-KR 推断预览）。
 
 选项:
   --json          输出 JSON（给脚本/agent 用）
@@ -270,7 +270,8 @@ ABOUT:
   archives, double-extension disguises, bidirectional-text spoofing,
   control characters, case collisions, Windows reserved names and
   over-long paths, duplicate entries, encrypted entries, and legacy
-  (GBK) Chinese filename mojibake with a decoded preview.
+  legacy-encoding (GBK/Big5/Shift_JIS/EUC-KR) filename mojibake
+  with a decoded preview.
 
 OPTIONS:
   --json          Emit JSON (for scripts/agents)
@@ -1151,7 +1152,7 @@ fn parse_zip(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
         let _ = local_offset; // 只读体检不读本地数据区
 
         let utf8_flag = flags & 0x0800 != 0;
-        let (name, _) = decode_zip_name(&raw_name, utf8_flag);
+        let (name, _, _) = decode_zip_name(&raw_name, utf8_flag);
         let unix_mode = ext_attrs >> 16;
         let is_symlink = unix_mode & 0o170000 == 0o120000;
         let special_file = match unix_mode & 0o170000 {
@@ -1214,24 +1215,121 @@ fn parse_zip64_eocd(data: &[u8], eocd: usize, lang: Lang) -> Result<(u64, u64, u
     Ok((entries, cd_size, cd_offset))
 }
 
-/// 解码 ZIP 文件名。返回 (展示名, 是否疑似 legacy 编码)。
-/// 无 UTF-8 flag 且含非 ASCII：先看是不是其实是 UTF-8，否则按 GBK 推断。
-fn decode_zip_name(raw: &[u8], utf8_flag: bool) -> (String, bool) {
+/// 解码 ZIP 文件名。返回 (展示名, 是否疑似 legacy 编码, 推测编码名)。
+/// 无 UTF-8 flag 且含非 ASCII：先看是不是其实是 UTF-8，否则在
+/// GBK / Big5 / Shift_JIS / EUC-KR 里启发式推断（见 legacy_score）。
+/// 推断只是预览：纯汉字名在几种编码间可能长得一样，猜错时
+/// preview 会是错的解码，finding 里会明说「推测」。
+fn decode_zip_name(raw: &[u8], utf8_flag: bool) -> (String, bool, Option<&'static str>) {
     if raw.iter().all(|b| b.is_ascii()) {
-        return (String::from_utf8_lossy(raw).into_owned(), false);
+        return (String::from_utf8_lossy(raw).into_owned(), false, None);
     }
     if utf8_flag {
         return match std::str::from_utf8(raw) {
-            Ok(s) => (s.to_string(), false),
-            Err(_) => (String::from_utf8_lossy(raw).into_owned(), true),
+            Ok(s) => (s.to_string(), false, None),
+            // 标了 UTF-8 却不是合法 UTF-8：编码名未知，单独措辞。
+            Err(_) => (String::from_utf8_lossy(raw).into_owned(), true, None),
         };
     }
     if let Ok(s) = std::str::from_utf8(raw) {
         // 没打 UTF-8 flag 但字节本身是合法 UTF-8：多半是现代工具漏打 flag。
-        return (s.to_string(), true);
+        return (s.to_string(), true, Some("UTF-8"));
     }
-    let (decoded, _, _had_errors) = encoding_rs::GBK.decode(raw);
-    (decoded.into_owned(), true)
+    // 平局时靠前者胜：GBK 是既有行为与主要用户群，保持优先。
+    let candidates: [(&'static str, &'static encoding_rs::Encoding); 4] = [
+        ("GBK", encoding_rs::GBK),
+        ("Big5", encoding_rs::BIG5),
+        ("Shift_JIS", encoding_rs::SHIFT_JIS),
+        ("EUC-KR", encoding_rs::EUC_KR),
+    ];
+    let mut best: Option<(&'static str, String, i32)> = None;
+    for (label, enc) in candidates {
+        let (decoded, _, had_errors) = enc.decode(raw);
+        let score = legacy_score(label, &decoded, had_errors, raw);
+        if best.as_ref().map_or(true, |(_, _, b)| score > *b) {
+            best = Some((label, decoded.into_owned(), score));
+        }
+    }
+    let (label, decoded, _) = best.expect("候选编码非空");
+    (decoded, true, Some(label))
+}
+
+/// legacy 编码推断打分。交叉解码常常「不报错但解错」：GBK 字节按
+/// Shift_JIS 解多半成半角片假名、按 EUC-KR 解会冒出谚文、Big5 按
+/// GBK 解常夹假名——这些异类字符就是扣分信号；反之假名只奖励
+/// Shift_JIS、谚文只奖励 EUC-KR。再叠字节结构先验：低尾字节
+/// （0x40–0x7E）常见于 Big5/Shift_JIS、少见于 GBK；首字节低于
+/// 0xA1 常见于 Shift_JIS、少见于 GBK。
+fn legacy_score(label: &str, decoded: &str, had_errors: bool, raw: &[u8]) -> i32 {
+    let mut score = if had_errors { -30 } else { 0 };
+    for c in decoded.chars() {
+        score += match c {
+            c if c.is_ascii() => 0,
+            '\u{fffd}' => -50,
+            '\u{ff61}'..='\u{ff9f}' => -12, // 半角片假名：交叉解码的典型产物
+            '\u{3040}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}' => {
+                if label == "Shift_JIS" {
+                    6
+                } else {
+                    -8
+                }
+            }
+            '\u{ac00}'..='\u{d7a3}' => {
+                if label == "EUC-KR" {
+                    3
+                } else {
+                    -8
+                }
+            }
+            // 谚文字母（jamo）单独出现多为交叉解码产物，只给小分。
+            '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' => {
+                if label == "EUC-KR" {
+                    1
+                } else {
+                    -8
+                }
+            }
+            // EUC-KR 候选里的汉字不加分：GBK 名按 EUC-KR 交叉解码常是
+            // 「汉字+谚文」混排，真韩文名以谚文为主，靠谚文分取胜即可。
+            '\u{4e00}'..='\u{9fff}' | '\u{3400}'..='\u{4dbf}' | '\u{f900}'..='\u{faff}' => {
+                if label == "EUC-KR" {
+                    0
+                } else {
+                    2
+                }
+            }
+            '\u{e000}'..='\u{f8ff}' => -20, // 私有区
+            c if c.is_control() => -20,
+            _ => -4, // 西里尔/希腊等异类文字
+        };
+    }
+    let mut i = 0;
+    while i + 1 < raw.len() {
+        let (lead, trail) = (raw[i], raw[i + 1]);
+        if lead >= 0x80 {
+            if (0x40..=0x7e).contains(&trail) {
+                score += match label {
+                    "Big5" | "Shift_JIS" => 2,
+                    "GBK" => -2,
+                    // EUC-KR 尾字节应在 0xA1 以上；WHATWG 解码器宽容
+                    // 不报错，靠结构先验把交叉解码压下去。
+                    "EUC-KR" => -6,
+                    _ => 0,
+                };
+            }
+            if lead < 0xa1 {
+                score += match label {
+                    "Shift_JIS" => 1,
+                    "GBK" => -2,
+                    _ => 0,
+                };
+            }
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    score
 }
 
 // ---------------------------------------------------------------------------
@@ -1901,24 +1999,58 @@ fn build_report(
             ));
         }
 
-        // 编码：ZIP 无 UTF-8 flag 的非 ASCII 文件名。
+        // 编码：ZIP 非 ASCII 文件名的 legacy 编码推断。
         if format == "zip" && !e.raw_name.iter().all(|b| b.is_ascii()) {
-            let (_, legacy) = decode_zip_name(&e.raw_name, e.utf8_flag);
+            let (_, legacy, guessed) = decode_zip_name(&e.raw_name, e.utf8_flag);
             if legacy {
+                let (message, hint) = match guessed {
+                    Some("UTF-8") => (
+                        pick(
+                            lang,
+                            "文件名没标 UTF-8 编码，但字节本身是合法 UTF-8，多半是打包工具漏标；老式解压工具仍可能按本地编码解出乱码",
+                            "the filename has no UTF-8 flag but its bytes are valid UTF-8 — probably a packer that forgot the flag; legacy extractors may still decode it as a local encoding and garble it",
+                        )
+                        .to_string(),
+                        pick(
+                            lang,
+                            "用现代工具解压一般没事；保险起见让发送方用带 UTF-8 标记的方式重新打包",
+                            "modern extractors handle this fine; to be safe, ask the sender to repack with the UTF-8 flag set",
+                        )
+                        .to_string(),
+                    ),
+                    Some(enc) => (
+                        if lang.is_zh() {
+                            format!("文件名没标 UTF-8 编码，推测是 {enc} 老式编码，解压后容易变乱码")
+                        } else {
+                            format!("the filename has no UTF-8 flag and is probably legacy {enc} encoding; it may turn into mojibake on extraction")
+                        },
+                        if lang.is_zh() {
+                            format!("解压时在工具里把文件名编码选成 {enc}，或让发送方用 UTF-8 重新打包")
+                        } else {
+                            format!("set the filename encoding to {enc} in your extractor, or ask the sender to repack with UTF-8 names")
+                        },
+                    ),
+                    None => (
+                        pick(
+                            lang,
+                            "文件名标了 UTF-8 编码，但字节不是合法 UTF-8，解压后容易变乱码",
+                            "the filename is flagged as UTF-8 but its bytes are not valid UTF-8; it may turn into mojibake on extraction",
+                        )
+                        .to_string(),
+                        pick(
+                            lang,
+                            "让发送方用 UTF-8 重新打包，或解压后按预览名改名",
+                            "ask the sender to repack with UTF-8 names, or rename after extraction using the preview",
+                        )
+                        .to_string(),
+                    ),
+                };
                 let mut f = Finding::new(
                     Severity::Warn,
                     "ENCODING_LEGACY",
                     name.clone(),
-                    pick(
-                        lang,
-                        "文件名没标 UTF-8 编码，可能是老式 GBK 中文编码，解压后容易变乱码",
-                        "the filename has no UTF-8 flag and is probably legacy GBK Chinese encoding; it may turn into mojibake on extraction",
-                    ),
-                    pick(
-                        lang,
-                        "解压时在工具里把文件名编码选成 GBK/中文，或让发送方用 UTF-8 重新打包",
-                        "set the filename encoding to GBK/Chinese in your extractor, or ask the sender to repack with UTF-8 names",
-                    ),
+                    &message,
+                    &hint,
                 );
                 f.preview = Some(name.clone());
                 findings.push(f);
