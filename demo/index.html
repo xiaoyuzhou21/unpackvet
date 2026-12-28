@@ -165,7 +165,7 @@
   </section>
 
   <footer>
-    <p id="scope-text"><b>范围说明（不夸大）：</b>本演示页是简化版，只查 ZIP 的中央目录声明值（不读数据区、不验 CRC），严重级可能与 CLI 不同；完整版 unpackvet CLI 查 ZIP 与未压缩 TAR。体检只能发现目录层面的结构性风险，<b>不是杀毒软件</b>，判「通过体检」也不等于保证文件内容安全（ok ≠ 安全）——来历不明的包，即使体检通过也请谨慎打开里面的程序。</p>
+    <p id="scope-text"><b>范围说明（不夸大）：</b>本演示页是简化版，只查 ZIP 的中央目录声明值（不读数据区、不验 CRC），严重级可能与 CLI 不同；完整版 unpackvet CLI 查 ZIP、未压缩 TAR 与单文件 gzip，还含设备/FIFO、setuid、链接写穿等本页没有的检查。体检只能发现目录层面的结构性风险，<b>不是杀毒软件</b>，判「通过体检」也不等于保证文件内容安全（ok ≠ 安全）——来历不明的包，即使体检通过也请谨慎打开里面的程序。</p>
     <p id="project-text">unpackvet 是独立的 MIT 开源项目：<a href="https://github.com/xiaoyuzhou21/unpackvet">github.com/xiaoyuzhou21/unpackvet</a>。本页为单文件离线演示，无外部资源。</p>
   </footer>
 </main>
@@ -356,7 +356,7 @@ zh:{
   ownHint:"把 .zip 拖到下面（或点选文件），浏览器只解析中央目录（条目清单），不解压内容。",
   fileLabel:"拖 .zip 到这里，或点选本地文件",fileSub:"点这里从「文件」App 里选一个压缩包（手机也行）",
   privacy:"<b>文件不上传。</b>解析全程在你这台设备的浏览器本地完成，本页离线可用、不联网、不收集任何数据。",
-  scope:"<b>范围说明（不夸大）：</b>本演示页是简化版，只查 ZIP 的中央目录声明值（不读数据区、不验 CRC），严重级可能与 CLI 不同；完整版 unpackvet CLI 查 ZIP 与未压缩 TAR。体检只能发现目录层面的结构性风险，<b>不是杀毒软件</b>，判「通过体检」也不等于保证文件内容安全（ok ≠ 安全）——来历不明的包，即使体检通过也请谨慎打开里面的程序。",
+  scope:"<b>范围说明（不夸大）：</b>本演示页是简化版，只查 ZIP 的中央目录声明值（不读数据区、不验 CRC），严重级可能与 CLI 不同；完整版 unpackvet CLI 查 ZIP、未压缩 TAR 与单文件 gzip，还含设备/FIFO、setuid、链接写穿等本页没有的检查。体检只能发现目录层面的结构性风险，<b>不是杀毒软件</b>，判「通过体检」也不等于保证文件内容安全（ok ≠ 安全）——来历不明的包，即使体检通过也请谨慎打开里面的程序。",
   project:'unpackvet 是独立的 MIT 开源项目：<a href="https://github.com/xiaoyuzhou21/unpackvet">github.com/xiaoyuzhou21/unpackvet</a>。本页为单文件离线演示，无外部资源。',
   toggle:"English",
   sev:{high:"高",warn:"警告",info:"提示"},
@@ -448,7 +448,7 @@ en:{
   ownHint:"Drop a .zip below (or tap to pick a file); the browser only parses the central directory (entry list) and extracts nothing.",
   fileLabel:"Drop a .zip here, or tap to pick a local file",fileSub:"Tap to pick an archive from your Files app (works on phones)",
   privacy:"<b>Nothing is uploaded.</b> Parsing happens entirely in this device's browser; this page works offline, makes no network requests and collects no data.",
-  scope:"<b>Scope (no exaggeration):</b> this demo is a simplified subset — it checks only the ZIP central directory's declared values (no data region, no CRC verification), so severities may differ from the CLI; the full unpackvet CLI checks ZIP and uncompressed TAR. A check can only find structural risks at the directory level; it is <b>not antivirus</b>, and passing does not guarantee the contents are safe (ok ≠ safe) — even if an archive of unknown origin passes, be careful opening programs inside it.",
+  scope:"<b>Scope (no exaggeration):</b> this demo is a simplified subset — it checks only the ZIP central directory's declared values (no data region, no CRC verification), so severities may differ from the CLI; the full unpackvet CLI checks ZIP, uncompressed TAR and single-file gzip, plus device/FIFO, setuid and link-through checks this page does not have. A check can only find structural risks at the directory level; it is <b>not antivirus</b>, and passing does not guarantee the contents are safe (ok ≠ safe) — even if an archive of unknown origin passes, be careful opening programs inside it.",
   project:'unpackvet is an independent MIT open-source project: <a href="https://github.com/xiaoyuzhou21/unpackvet">github.com/xiaoyuzhou21/unpackvet</a>. This page is a single-file offline demo with no external resources.',
   toggle:"中文",
   sev:{high:"high",warn:"warn",info:"info"},
