@@ -96,6 +96,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          find dist -mindepth 2 -type f -exec mv -t dist {} + 2>/dev/null || true
+          find dist -mindepth 1 -type d -empty -delete
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null
           mkdir -p existing
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir existing --clobber
