@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -57,6 +57,25 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      - name: Run tests
+        run: cargo test --locked --all-targets
+
+  # macOS tests run in parallel and do NOT gate the release build:
+  # the macOS runner queue is long (queued jobs get cancelled), so a
+  # serial test(mac) -> build(mac) chain stalls releases. The mac
+  # release binaries still get the strict smoke test in build-release,
+  # and this job is skipped on backfill dispatch to save queue slots.
+  test-macos:
+    name: test (macos-15)
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: macos-15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
       - name: Run tests
         run: cargo test --locked --all-targets
 
@@ -81,10 +100,9 @@ jobs:
             target: aarch64-apple-darwin
             binary: unpackvet
             asset: unpackvet-macos-arm64
-          - os: macos-15
-            target: x86_64-apple-darwin
-            binary: unpackvet
-            asset: unpackvet-macos-x86_64
+          # x86_64-apple-darwin is built in the macos arm64 job below
+          # (extra steps): a second macOS runner queue can stall or
+          # lose the whole release.
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             binary: unpackvet.exe
@@ -171,6 +189,68 @@ jobs:
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+      # --- second macOS target, same runner (see matrix comment) ---
+      - name: Install Rust target x86_64-apple-darwin
+        if: matrix.target == 'aarch64-apple-darwin'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - name: Build x86_64 macOS release binary
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: cargo build --locked --release --target x86_64-apple-darwin
+
+      - name: Smoke-test the x86_64 macOS binary (strict, Rosetta)
+        if: matrix.target == 'aarch64-apple-darwin'
+        shell: bash
+        run: |
+          bin="./target/x86_64-apple-darwin/release/unpackvet"
+          test "$("$bin" --version)" = "unpackvet ${RELEASE_TAG#v}"
+          "$bin" check examples/normal.zip > /dev/null
+          "$bin" check examples/sample.txt.gz --json | grep -q '"format":"gzip"'
+          "$bin" check examples/gbk.zip > /dev/null
+          set +e
+          "$bin" check examples/evil.zip > /dev/null; test $? -eq 1
+          "$bin" check examples/bomb.zip > /dev/null; test $? -eq 1
+          "$bin" check examples/link.tar > /dev/null; test $? -eq 1
+          set -e
+          "$bin" check examples/normal.zip --json | grep -q '"verdict":"ok"'
+          # Bilingual interface smoke (avoid matching UTF-8 with BSD grep
+          # under the C locale: assert the English headings are gone).
+          "$bin" --help --lang en | grep -q 'USAGE'
+          "$bin" --help --lang zh > help-zh.txt
+          ! grep -q 'USAGE' help-zh.txt
+          LANG=zh_CN.UTF-8 "$bin" --help > help-locale.txt
+          ! grep -q 'USAGE' help-locale.txt
+          LC_ALL=en_US.UTF-8 LANG=zh_CN.UTF-8 "$bin" --help | grep -q 'USAGE'
+          "$bin" check examples/normal.zip --lang en | grep -q 'PASS'
+          "$bin" check examples/normal.zip --lang zh > report-zh.txt
+          ! grep -q 'PASS' report-zh.txt
+          # MCP smoke: initialize + tools/list + check_archive over stdio.
+          printf '%s\n%s\n%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"check_archive","arguments":{"path":"examples/evil.zip"}}}' \
+            | "$bin" mcp --lang en > mcp-out.txt
+          grep -q '"name":"check_archive"' mcp-out.txt
+          grep -q '"verdict":"block"' mcp-out.txt
+          grep -q '"isError":false' mcp-out.txt
+
+      - name: Stage + upload x86_64 macOS asset
+        if: matrix.target == 'aarch64-apple-darwin'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/x86_64-apple-darwin/release/unpackvet" "dist/unpackvet-macos-x86_64"
+
+      - name: Upload x86_64 macOS artifact
+        if: matrix.target == 'aarch64-apple-darwin'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unpackvet-macos-x86_64
+          path: dist/unpackvet-macos-x86_64
           if-no-files-found: error
 
 
@@ -319,7 +399,7 @@ jobs:
           set -euo pipefail
           assets="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
           echo "$assets"
-          for pat in '\.dmg$' '-setup\.exe$' '\.deb$' '\.AppImage$' '^SHA256SUMS\.txt$'; do
+          for pat in '\.dmg$' '-setup\.exe$' '\.deb$' '\.AppImage$' '^SHA256SUMS\.txt$' '^unpackvet-linux-x86_64$' '^unpackvet-linux-arm64$' '^unpackvet-macos-arm64$' '^unpackvet-macos-x86_64$' '^unpackvet-windows-x86_64\.exe$'; do
             echo "$assets" | grep -qE "$pat" || { echo "::error::missing asset matching $pat"; exit 1; }
           done
           echo "asset gate OK"
