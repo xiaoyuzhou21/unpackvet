@@ -190,6 +190,11 @@ unpackvet check examples/evil.zip --json
 
 ## 检查项
 
+finding 编号、严重级、JSON 报告与退出码是公开的版本化规范——
+**archive-check/1**（编号永不复用、永不改义）：
+[docs/archive-check-1.md](docs/archive-check-1.md)。
+同属 [vet 规范套件](https://github.com/xiaoyuzhou21/vetkit/blob/main/docs/specs.md)。
+
 | Code                       | 严重级 | 检查内容                                                                 |
 | -------------------------- | ------ | ------------------------------------------------------------------------ |
 | `PATH_TRAVERSAL`           | critical | 条目路径含 `..` 段、会逃出解压目录（Zip-Slip）。                      |

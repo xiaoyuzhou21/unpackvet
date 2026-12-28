@@ -211,6 +211,11 @@ Field notes:
 
 ## Checks
 
+The finding codes, severities, JSON report and exit codes are a
+public versioned spec — **archive-check/1** (codes never reused
+or redefined): [docs/archive-check-1.md](docs/archive-check-1.md).
+Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/docs/specs.md).
+
 | Code                       | Severity | What it catches                                                                 |
 | -------------------------- | -------- | ------------------------------------------------------------------------------- |
 | `PATH_TRAVERSAL`           | critical | Entry path contains `..` segments that escape the extraction directory (Zip-Slip). |

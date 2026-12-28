@@ -10,6 +10,16 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+### Added
+
+- Public spec registry `docs/archive-check-1.md`
+  (**archive-check/1**): every finding code with severity, JSON
+  report and exit-code contract, versioning promise (codes never
+  reused/redefined), honest limits. README (zh/en) links it from
+  the Checks section. Docs only; no behaviour change.
+  公开规范注册表 archive-check/1，中英 README 加规范入口。
+  仅文档，行为不变。
+
 ## [0.1.5] — 2026-12-28
 
 ### Added
