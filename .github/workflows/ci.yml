@@ -348,9 +348,9 @@ jobs:
           cat > release-notes.md <<'EOF'
           ## 中文
 
-          **解压前先体检。** 只读检查 ZIP、未压缩 TAR 与单文件 gzip：路径穿越（Zip-Slip）、链接逃逸、解压炸弹比例、双扩展名伪装、RTLO 双向文本伪装、控制字符，以及没标 UTF-8 的 GBK 中文文件名乱码（带解码预览）。约 624 KiB，JSON + 退出码供 agent/CI 做门禁。不是解压器、不是杀毒软件——**ok ≠ 安全**。
+          **解压前先体检。** 只读检查 ZIP、未压缩 TAR 与单文件 gzip：路径穿越（Zip-Slip）、链接逃逸、解压炸弹比例、双扩展名伪装、RTLO 双向文本伪装、控制字符，以及没标 UTF-8 的老式编码文件名乱码（GBK/Big5/Shift_JIS/EUC-KR 推断，带解码预览）。约 624 KiB，JSON + 退出码供 agent/CI 做门禁。不是解压器、不是杀毒软件——**ok ≠ 安全**。
 
-          本版更新：单文件 gzip 体检（只读头尾、不解压：原文件名 FNAME + 尾部声明解压大小 ISIZE，穿越/双扩展名伪装/炸弹比例照查；内层类型不明报 GZIP_INNER_UNKNOWN 警告）。`.tar.gz` 仍诚实报不支持（退出码 2），不假装体检过。桌面 App 安装包与命令行版在同一个 Release（本页，dmg/setup.exe/deb/AppImage，未签名）。
+          本版更新：老式文件名编码推断从只认 GBK 扩到 GBK/Big5/Shift_JIS/EUC-KR（finding 里报推测编码，预览按推测解码；推测是启发式的，短纯汉字名可能猜错）；合法 UTF-8 漏标与标了 UTF-8 却非法两种情况措辞改准。`.tar.gz` 仍诚实报不支持（退出码 2），不假装体检过。桌面 App 安装包与命令行版在同一个 Release（本页，dmg/setup.exe/deb/AppImage，未签名）。
 
           ## 下载
 
@@ -373,9 +373,9 @@ jobs:
 
           ## English
 
-          **Vet an archive before you extract it.** Read-only pre-extraction checker for ZIP, uncompressed TAR and single-file gzip: path traversal (Zip-Slip), escaping symlinks/hardlinks, decompression-bomb ratios, double-extension disguises, RTLO filename spoofing, control characters, and GBK Chinese filename mojibake with a decoded preview. ~624 KiB, JSON + exit codes so agents/CI can gate on it. Not an extractor, not antivirus — **ok ≠ safe**.
+          **Vet an archive before you extract it.** Read-only pre-extraction checker for ZIP, uncompressed TAR and single-file gzip: path traversal (Zip-Slip), escaping symlinks/hardlinks, decompression-bomb ratios, double-extension disguises, RTLO filename spoofing, control characters, and legacy-encoding filename mojibake (GBK/Big5/Shift_JIS/EUC-KR guess) with a decoded preview. ~624 KiB, JSON + exit codes so agents/CI can gate on it. Not an extractor, not antivirus — **ok ≠ safe**.
 
-          What's new: single-file gzip vetting, header/trailer only, never decompressed (original name from FNAME + declared uncompressed size from trailer ISIZE; traversal/double-extension/bomb-ratio checks apply; unknown inner type warns GZIP_INNER_UNKNOWN). `.tar.gz` stays honestly unsupported (exit 2), never pretended checked. Desktop app installers ship on this same release page (dmg/setup.exe/deb/AppImage, unsigned).
+          What's new: legacy filename-encoding guess widened from GBK-only to GBK/Big5/Shift_JIS/EUC-KR (the finding names the guessed encoding and the preview uses it; the guess is heuristic and can be wrong for short kanji/hanzi-only names); unflagged-but-valid UTF-8 and flagged-but-invalid UTF-8 are now worded accurately. `.tar.gz` stays honestly unsupported (exit 2), never pretended checked. Desktop app installers ship on this same release page (dmg/setup.exe/deb/AppImage, unsigned).
 
           Downloads: see the table above （下载）. Verify with `sha256sum -c SHA256SUMS.txt`, then `chmod +x` the binary on Linux/macOS. Or build from source: `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked` or `cargo install unpackvet` from crates.io.
 
