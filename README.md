@@ -278,6 +278,9 @@ both `block` and `isError` mean do not extract) — configuration
 and semantics in [docs/mcp.md](docs/mcp.md).
 
 Sample archives live in [examples/](examples/)
+
+Pre-commit hook (vet archives before commit): [docs/pre-commit.md](docs/pre-commit.md). GitHub Actions / GitLab CI templates: [vetkit CI template pack](https://github.com/xiaoyuzhou21/vetkit/tree/main/examples/ci).
+
 (`normal.zip`, `evil.zip`, `gbk.zip`, `bomb.zip`, `link.tar`, plus the
 generator script).
 
@@ -316,6 +319,11 @@ actual extraction step.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Security reports:
 [SECURITY.md](SECURITY.md).
+
+## MCP Registry
+
+- MCP Registry name: `mcp-name: io.github.xiaoyuzhou21/unpackvet`
+- Run as an MCP server (stdio): `unpackvet mcp`
 
 ## License
 

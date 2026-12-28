@@ -247,7 +247,10 @@ AI agent 的调用规则见 [SKILL.md](SKILL.md)。MCP 宿主可直接用
 `unpackvet mcp`（stdio，只读工具 `check_archive`，`block`/`isError`
 都表示不要解压），配置与语义见 [docs/mcp.md](docs/mcp.md)。
 
-样例包在 [examples/](examples/)（`normal.zip`、`evil.zip`、
+样例包在 [examples/](examples/)
+
+pre-commit 钩子（压缩包提交前预检）见 [docs/pre-commit.md](docs/pre-commit.md)；GitHub Actions / GitLab CI 模板见 [vetkit CI 模板包](https://github.com/xiaoyuzhou21/vetkit/tree/main/examples/ci)。
+（`normal.zip`、`evil.zip`、
 `gbk.zip`、`bomb.zip`、`link.tar`、`sample.txt.gz` 及生成脚本）。
 
 ## 路线图

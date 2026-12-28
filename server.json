@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.xiaoyuzhou21/unpackvet",
+  "title": "unpackvet",
+  "description": "Read-only archive preflight before extraction: path traversal, zip bombs, disguised extensions, GBK mojibake. Never extracts.",
+  "version": "0.1.5",
+  "repository": {
+    "url": "https://github.com/xiaoyuzhou21/unpackvet",
+    "source": "github",
+    "id": "1512414820"
+  },
+  "packages": [
+    {
+      "registryType": "cargo",
+      "identifier": "unpackvet",
+      "version": "0.1.5",
+      "transport": { "type": "stdio" },
+      "packageArguments": [
+        { "type": "positional", "value": "mcp" }
+      ]
+    }
+  ]
+}
