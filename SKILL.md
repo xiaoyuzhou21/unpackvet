@@ -54,7 +54,7 @@ and do not extract first and check later.
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "file": "downloads.zip",
   "format": "zip",
   "entries": 128,

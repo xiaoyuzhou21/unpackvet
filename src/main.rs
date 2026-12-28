@@ -1997,7 +1997,14 @@ fn build_report(
             if comp.is_empty() || comp == "." || comp == ".." {
                 continue;
             }
-            let stem = comp.split('.').next().unwrap_or(comp).to_ascii_lowercase();
+            // Windows 剥掉词干尾部的空格再判保留名：「con .txt」与
+            // 「con.txt」一样是保留名（PureWindowsPath.is_reserved 同判）。
+            let stem = comp
+                .split('.')
+                .next()
+                .unwrap_or(comp)
+                .trim_end_matches(' ')
+                .to_ascii_lowercase();
             if WINDOWS_RESERVED.contains(&stem.as_str()) {
                 findings.push(Finding::new(
                     Severity::Warn,

@@ -26,7 +26,7 @@ CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入�
 
 把 ZIP / TAR / gzip 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、中文文件名乱码。只读、永不解压、不改原文件。
 
-**[⬇️ 下载桌面 App（app-v0.1.5）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/app-v0.1.5)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
+**[⬇️ 下载桌面 App（v0.1.6，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.1.6)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
 
 ## 安装（一键 / 让 AI 装 / 手动）
 
@@ -66,10 +66,10 @@ unpackvet 只替代压缩包工作流中的一个切片：**解压前检查**。
 
 ## 状态
 
-v0.1.5——单文件 gzip 体检（只读头尾，`.tar.gz` 仍诚实报不支持）；
+v0.1.6——Windows 保留名漏检修复（`con .txt` 这类词干带尾空格的名字此前会悄悄放行，现报 `WINDOWS_RESERVED`）；单文件 gzip 体检（只读头尾，`.tar.gz` 仍诚实报不支持）；
 特殊文件/setuid/链接写穿三项红队检查；MCP 服务器模式
 （`unpackvet mcp`，只读工具 `check_archive`，见 [docs/mcp.md](docs/mcp.md)）；
-界面双语（`--lang zh|en`，默认跟随 locale）。二进制体积 638,472 字节（约 624 KiB），本机 Linux x86_64
+界面双语（`--lang zh|en`，默认跟随 locale）。二进制体积 638,568 字节（约 624 KiB），本机 Linux x86_64
 release 构建实测（2026-12-28）；其他平台会有差异。
 
 ## 安装
@@ -151,7 +151,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -215,7 +215,7 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
 | `EXECUTABLE`               | warn   | 条目为可执行/脚本类型（`.exe`、`.bat`、`.sh` 等）——值得看一眼，不等于有害。 |
 | `NESTED_ARCHIVE`           | warn   | 条目本身是压缩包；解压它之前应递归检查。                                 |
 | `DUPLICATE_ENTRY`          | warn   | 同一条目路径出现多次，后者会静默覆盖前者。                               |
-| `WINDOWS_RESERVED`         | warn   | 文件名是 Windows 保留设备名（`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`）、含 Windows 非法字符，或以 Windows 会剥掉的空格/点结尾。 |
+| `WINDOWS_RESERVED`         | warn   | 文件名是 Windows 保留设备名（`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`）、含 Windows 非法字符，或以 Windows 会剥掉的空格/点结尾（词干尾空格也算，如 `con .txt`）。 |
 | `BIDI_SPOOF`               | high   | 文件名含双向文本控制符（U+202A–U+202E、U+2066–U+2069，如 RTLO），能把显示的扩展名视觉调换。方向标记 U+200E/U+200F 不报——在 RTL 语言文件名里是正常用法。 |
 | `CONTROL_CHARS`            | high   | 文件名含控制字符（如 ESC）——在终端列出时可注入转义序列，解压后也是非法/怪异名字。 |
 | `ENCODING_LEGACY`          | warn   | ZIP 条目名非 ASCII 且没标 UTF-8；unpackvet 按 GBK 解码并以 `entry`/`preview` 展示。合法 UTF-8 名只是漏标也会被报——这是已知误报形态。 |

@@ -584,6 +584,54 @@ fn duplicate_nested_encrypted_reserved_long() {
 }
 
 #[test]
+fn windows_reserved_edge_cases() {
+    // Issue #2: pin reserved-name behaviour at the edges. Windows
+    // strips trailing spaces from the stem before the reserved-name
+    // check, so "con .txt" is as reserved as "con.txt" — that used
+    // to slip through with no finding at all.
+    let flagged = [
+        "con.txt",      // lowercase stem still reserved
+        "CON",          // bare reserved name, no extension
+        "aux.",         // reserved stem + trailing dot
+        "con .txt",     // stem trailing space is stripped by Windows
+        "nul .log",     // same, another device name
+        "com1 .txt",    // same, numbered device
+        "dir/CON.txt",  // reserved name nested in a directory
+        "CON/file.txt", // reserved name as a directory component
+        "file.txt ",    // trailing space Windows silently strips
+        "file.",        // trailing dot Windows silently strips
+    ];
+    for name in flagged {
+        let bytes = build_zip(&[z(name, b"x")]);
+        let (code, stdout, _) = run_unpackvet("reserved.zip", &bytes, &["--json"]);
+        assert_eq!(code, 0, "{name:?} is warn-only, must not block: {stdout}");
+        assert_eq!(
+            stdout.matches("\"code\":\"WINDOWS_RESERVED\"").count(),
+            1,
+            "{name:?} must be flagged exactly once: {stdout}"
+        );
+    }
+    let clean = [
+        "COM0.txt",      // COM0 is not reserved (only COM1–COM9)
+        "LPT0",          // LPT0 likewise
+        "com10.txt",     // two-digit suffix is not a device name
+        "console.txt",   // reserved prefix alone does not count
+        "auxiliary.txt", // ditto
+        " con.txt",      // leading space is not stripped by Windows
+    ];
+    for name in clean {
+        let bytes = build_zip(&[z(name, b"x")]);
+        let (code, stdout, _) = run_unpackvet("reserved.zip", &bytes, &["--json"]);
+        assert_eq!(code, 0, "{name:?}: {stdout}");
+        assert!(
+            !stdout.contains("WINDOWS_RESERVED"),
+            "{name:?} must not be flagged: {stdout}"
+        );
+        assert!(stdout.contains("\"verdict\":\"ok\""), "{name:?}: {stdout}");
+    }
+}
+
+#[test]
 fn zip_symlink_warns() {
     let mut e = z("link", b"/etc/passwd");
     e.ext_attrs = 0o120777 << 16;

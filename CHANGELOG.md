@@ -10,6 +10,21 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.1.6] — 2026-12-28
+
+### Fixed
+
+- `WINDOWS_RESERVED` false negative: a reserved stem carrying a
+  trailing space (`con .txt`, `nul .log`, `com1 .txt`) passed with
+  no finding, although Windows strips that space and treats the
+  name as the reserved device. The stem is now space-trimmed
+  before the reserved-name check. Edge cases pinned by test
+  (issue #2): `COM0`/`LPT0`/`com10`/`console` stay clean, reserved
+  names nested in or as a directory component are flagged,
+  trailing space/dot names stay flagged. 1 new CLI test (41 total).
+  Windows 保留名漏检修复：词干带尾空格的名字（如 `con .txt`）
+  此前悄悄放行，现报 `WINDOWS_RESERVED`；边界用例已钉测试。
+
 ### Added
 
 - Public spec registry `docs/archive-check-1.md`

@@ -31,7 +31,7 @@ exit code before any extraction step.
 
 Drag a ZIP/TAR/gzip archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, GBK filename mojibake. Never extracts, never modifies the file.
 
-**[⬇️ Download the desktop app (app-v0.1.5)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/app-v0.1.5)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
+**[⬇️ Download the desktop app (v0.1.6, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.1.6)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
 
 ## Install (one line / let your AI do it / manual)
 
@@ -75,12 +75,12 @@ unpackvet replaces exactly one slice of the archive workflow: the
 
 ## Status
 
-v0.1.5 — single-file gzip vetting (header/trailer only; `.tar.gz`
+v0.1.6 — Windows reserved-name false-negative fix (`con .txt`-style names, whose stem carries a trailing space Windows strips, used to pass silently; now flagged `WINDOWS_RESERVED`); single-file gzip vetting (header/trailer only; `.tar.gz`
 still honestly unsupported); special-file/setuid/link-through
 red-team checks; MCP server mode (`unpackvet mcp`, read-only
 `check_archive` tool, same checks as the CLI; see
 [docs/mcp.md](docs/mcp.md)); bilingual interface (`--lang zh|en`,
-locale-following by default). Binary size: 638,472 bytes
+locale-following by default). Binary size: 638,568 bytes
 (~624 KiB), measured on a local Linux x86_64 release build
 (2026-12-28). Other platforms will differ.
 
@@ -171,7 +171,7 @@ unpackvet check examples/evil.zip --json --lang en
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -236,7 +236,7 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 | `EXECUTABLE`               | warn     | Entry is an executable/script type (`.exe`, `.bat`, `.sh`, …) — worth a look, not proof of harm. |
 | `NESTED_ARCHIVE`           | warn     | Entry is itself an archive; check it recursively before extracting it.          |
 | `DUPLICATE_ENTRY`          | warn     | The same entry path appears more than once; later copies silently overwrite earlier ones. |
-| `WINDOWS_RESERVED`         | warn     | Name is a Windows reserved device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`), contains Windows-illegal characters, or ends in a space/dot Windows will strip. |
+| `WINDOWS_RESERVED`         | warn     | Name is a Windows reserved device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`), contains Windows-illegal characters, or ends in a space/dot Windows will strip (a trailing space on the stem counts too, e.g. `con .txt`). |
 | `BIDI_SPOOF`               | high     | Name contains bidirectional-text controls (U+202A–U+202E, U+2066–U+2069, e.g. RTLO) that can visually swap the displayed extension. Direction marks U+200E/U+200F are not flagged — they are normal in RTL-language filenames. |
 | `CONTROL_CHARS`            | high     | Name contains control characters (e.g. ESC) — terminal-escape injection when listed, and an illegal/odd name after extraction. |
 | `ENCODING_LEGACY`          | warn     | ZIP entry name is non-ASCII without the UTF-8 flag; unpackvet decodes it as GBK and shows the result as `entry`/`preview`. A correctly-encoded UTF-8 name that merely lacks the flag will also be flagged — that is a known false-positive shape. |
