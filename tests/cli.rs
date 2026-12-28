@@ -469,6 +469,87 @@ fn bomb_ratio_and_max_ratio_flag() {
 }
 
 #[test]
+fn max_ratio_boundary_single_entry_and_floor() {
+    // 16 MiB / 256 KiB = 恰好 64 倍：等于上限不报（语义是「超过」才报），
+    // 压缩尺寸少 1 字节（比例略超 64）要报，多 1 字节（略低于 64）不报。
+    for (comp, expect_bomb) in [(262_144u64, false), (262_143, true), (262_145, false)] {
+        let mut e = z("edge.bin", &[0u8; 16]);
+        e.method = 8;
+        e.claimed = Some((comp, 16 * 1024 * 1024));
+        let bytes = build_zip(&[e]);
+        let (code, stdout, _) = run_unpackvet("edge.zip", &bytes, &["--json", "--max-ratio", "64"]);
+        assert_eq!(
+            stdout.contains("BOMB_RATIO"),
+            expect_bomb,
+            "comp={comp}: {stdout}"
+        );
+        assert_eq!(
+            code,
+            if expect_bomb { 1 } else { 0 },
+            "comp={comp}: {stdout}"
+        );
+    }
+
+    // 10 MiB 地板：未压缩差 1 字节到 10 MiB 时比例再大也不报；
+    // 恰好 10 MiB 且比例超限要报。
+    for (uncomp, expect_bomb) in [(10 * 1024 * 1024 - 1u64, false), (10 * 1024 * 1024, true)] {
+        let mut e = z("floor.bin", &[0u8; 16]);
+        e.method = 8;
+        e.claimed = Some((1024, uncomp));
+        let bytes = build_zip(&[e]);
+        let (code, stdout, _) = run_unpackvet("floor.zip", &bytes, &["--json"]);
+        assert_eq!(
+            stdout.contains("BOMB_RATIO"),
+            expect_bomb,
+            "uncomp={uncomp}: {stdout}"
+        );
+        assert_eq!(
+            code,
+            if expect_bomb { 1 } else { 0 },
+            "uncomp={uncomp}: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn max_ratio_boundary_whole_archive() {
+    // 两条目各 6 MiB（单条目低于 10 MiB 地板，不单独报），
+    // 全包 12 MiB / 192 KiB = 恰好 64 倍：等于上限不报；
+    // 每条目压缩尺寸各少 1 字节，全包比例略超 64，要报且只报一条全包 finding。
+    for (comp_each, expect_bomb) in [(98_304u64, false), (98_303, true)] {
+        let entries: Vec<Z> = ["a.bin", "b.bin"]
+            .iter()
+            .map(|name| {
+                let mut e = z(name, &[0u8; 16]);
+                e.method = 8;
+                e.claimed = Some((comp_each, 6 * 1024 * 1024));
+                e
+            })
+            .collect();
+        let bytes = build_zip(&entries);
+        let (code, stdout, _) =
+            run_unpackvet("whole.zip", &bytes, &["--json", "--max-ratio", "64"]);
+        assert_eq!(
+            stdout.contains("BOMB_RATIO"),
+            expect_bomb,
+            "comp_each={comp_each}: {stdout}"
+        );
+        assert_eq!(
+            code,
+            if expect_bomb { 1 } else { 0 },
+            "comp_each={comp_each}: {stdout}"
+        );
+        if expect_bomb {
+            assert_eq!(
+                stdout.matches("\"code\":\"BOMB_RATIO\"").count(),
+                1,
+                "全包只应报一条: {stdout}"
+            );
+        }
+    }
+}
+
+#[test]
 fn case_collision_blocked() {
     let bytes = build_zip(&[z("Readme.txt", b"a"), z("README.txt", b"b")]);
     let (code, stdout, _) = run_unpackvet("case.zip", &bytes, &["--json"]);
