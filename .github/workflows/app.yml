@@ -27,9 +27,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macos-latest is Apple Silicon (aarch64-apple-darwin).
+          # macos-15 is Apple Silicon (aarch64-apple-darwin).
           # Intel Macs are NOT covered by this sample workflow.
-          - os: macos-latest
+          - os: macos-15
             label: macOS (Apple Silicon)
             bundles: app,dmg
           - os: windows-latest

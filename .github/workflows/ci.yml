@@ -6,16 +6,28 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main]
+  # Backfill a Release for an existing tag whose tag-push run never
+  # finished (e.g. stuck in a runner queue): dispatch from main with
+  # the tag as input. The build job then requires that no source code
+  # changed between that tag and main, so the binaries are still
+  # exactly the tagged code (docs/workflow changes only).
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to (re)build assets for, e.g. v0.1.5"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ inputs.tag || github.ref }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   test:
@@ -24,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-15, windows-latest]
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -50,7 +62,7 @@ jobs:
 
   build-release:
     name: release build (${{ matrix.asset }})
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: test
     runs-on: ${{ matrix.os }}
     strategy:
@@ -61,11 +73,15 @@ jobs:
             target: x86_64-unknown-linux-gnu
             binary: unpackvet
             asset: unpackvet-linux-x86_64
-          - os: macos-latest
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            binary: unpackvet
+            asset: unpackvet-linux-arm64
+          - os: macos-15
             target: aarch64-apple-darwin
             binary: unpackvet
             asset: unpackvet-macos-arm64
-          - os: macos-latest
+          - os: macos-15
             target: x86_64-apple-darwin
             binary: unpackvet
             asset: unpackvet-macos-x86_64
@@ -76,6 +92,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install stable Rust with target
         uses: dtolnay/rust-toolchain@stable
@@ -91,7 +109,18 @@ jobs:
         shell: bash
         run: |
           version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
-          test "v$version" = "$GITHUB_REF_NAME"
+          test "v$version" = "$RELEASE_TAG"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            git rev-parse "refs/tags/$RELEASE_TAG" > /dev/null
+            if ! git diff --quiet "$RELEASE_TAG" HEAD -- \
+                src tests examples Cargo.toml Cargo.lock; then
+              echo "::error::Source code changed since $RELEASE_TAG; bump the version and push a new tag instead of backfilling."
+              git diff --stat "$RELEASE_TAG" HEAD -- \
+                src tests examples Cargo.toml Cargo.lock
+              exit 1
+            fi
+            echo "No source changes since $RELEASE_TAG; backfill is safe."
+          fi
 
       - name: Build release binary
         run: cargo build --locked --release --target ${{ matrix.target }}
@@ -100,7 +129,7 @@ jobs:
         shell: bash
         run: |
           bin="./target/${{ matrix.target }}/release/${{ matrix.binary }}"
-          test "$("$bin" --version)" = "unpackvet ${GITHUB_REF_NAME#v}"
+          test "$("$bin" --version)" = "unpackvet ${RELEASE_TAG#v}"
           "$bin" check examples/normal.zip > /dev/null
           "$bin" check examples/sample.txt.gz --json | grep -q '"format":"gzip"'
           "$bin" check examples/gbk.zip > /dev/null
@@ -146,7 +175,7 @@ jobs:
 
   release:
     name: publish release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: build-release
     runs-on: ubuntu-latest
     permissions:
@@ -184,6 +213,7 @@ jobs:
           | 平台 | 资产 |
           | --- | --- |
           | Linux x86_64 | `unpackvet-linux-x86_64` |
+          | Linux arm64 | `unpackvet-linux-arm64` |
           | macOS arm64（Apple Silicon） | `unpackvet-macos-arm64` |
           | macOS x86_64（Intel） | `unpackvet-macos-x86_64` |
           | Windows x86_64 | `unpackvet-windows-x86_64.exe` |
@@ -191,7 +221,7 @@ jobs:
           | 校验和 | `SHA256SUMS.txt` |
           | 桌面 App 安装包（dmg/setup.exe/deb/AppImage） | 见 app-v0.1.5 Release（单独发布，不抢 latest） |
 
-          用 `sha256sum -c SHA256SUMS.txt` 校验下载（macOS：`shasum -a 256 -c SHA256SUMS.txt`），Linux/macOS 上再 `chmod +x` 二进制。本版无 Linux arm64 构建。也可以从源码构建：`git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`或 `cargo install unpackvet`（crates.io）。
+          用 `sha256sum -c SHA256SUMS.txt` 校验下载（macOS：`shasum -a 256 -c SHA256SUMS.txt`），Linux/macOS 上再 `chmod +x` 二进制。也可以从源码构建：`git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`或 `cargo install unpackvet`（crates.io）。
 
           ZIP 检查只读中央目录、gzip 只读头尾的声明值；压缩 TAR（.tar.gz）/ RAR / 7z 会明确报不支持（退出码 2），绝不悄悄放行。详见 README「限制」。
 
@@ -201,12 +231,13 @@ jobs:
 
           What's new: single-file gzip vetting, header/trailer only, never decompressed (original name from FNAME + declared uncompressed size from trailer ISIZE; traversal/double-extension/bomb-ratio checks apply; unknown inner type warns GZIP_INNER_UNKNOWN). `.tar.gz` stays honestly unsupported (exit 2), never pretended checked. Desktop app installers are in the separate app-v0.1.5 release (dmg/setup.exe/deb/AppImage, unsigned); this release is the CLI.
 
-          Downloads: see the table above （下载）. Verify with `sha256sum -c SHA256SUMS.txt`, then `chmod +x` the binary on Linux/macOS. No Linux arm64 build in this release. Or build from source: `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked` or `cargo install unpackvet` from crates.io.
+          Downloads: see the table above （下载）. Verify with `sha256sum -c SHA256SUMS.txt`, then `chmod +x` the binary on Linux/macOS. Or build from source: `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked` or `cargo install unpackvet` from crates.io.
 
           ZIP checking reads only central-directory and gzip only header/trailer declared values; compressed TAR (.tar.gz) / RAR / 7z are reported as unsupported (exit 2), never silently passed. See README Limitations.
 
           Companion tools / 同系列工具：[pipefit](https://github.com/xiaoyuzhou21/pipefit) · [allowvet](https://github.com/xiaoyuzhou21/allowvet) · [svgvet](https://github.com/xiaoyuzhou21/svgvet) · [sendvet](https://github.com/xiaoyuzhou21/sendvet) · [enclofit](https://github.com/xiaoyuzhou21/enclofit)
           EOF
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "unpackvet $GITHUB_REF_NAME — 解压前先体检 / Vet archives before extracting" \
-            --notes-file release-notes.md
+          gh release create "$RELEASE_TAG" dist/* \
+            --title "unpackvet $RELEASE_TAG — 解压前先体检 / Vet archives before extracting" \
+            --notes-file release-notes.md \
+            --verify-tag
