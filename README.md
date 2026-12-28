@@ -83,7 +83,7 @@ cargo build --release --locked
 
 With a Rust toolchain, install from [crates.io](https://crates.io/crates/unpackvet): `cargo install unpackvet`.
 
-There is also a single-file offline demo page
+There is also a single-file offline drag-and-drop demo page
 ([demo/index.html](demo/index.html), also attached to the release;
 Chinese by default, with an English toggle) that
 checks a ZIP's central directory in your browser — files never leave

@@ -74,7 +74,7 @@ cargo build --release --locked
 
 有 Rust 工具链也可以从 [crates.io](https://crates.io/crates/unpackvet) 装：`cargo install unpackvet`。
 
-另有单文件离线演示页（[demo/index.html](demo/index.html)，Release
+另有单文件离线拖放演示页（[demo/index.html](demo/index.html)，Release
 里也附带；中文默认，可切换 English），在浏览器里检查 ZIP 的中央
 目录，文件不离开你的设备。演示页是 CLI 规则的简化版。
 

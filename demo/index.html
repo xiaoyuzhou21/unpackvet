@@ -76,6 +76,13 @@
   .badge.warn{background:var(--warn-bg);color:var(--warn)}
   .badge.bad{background:var(--bad-bg);color:var(--bad)}
   .verdict .src{color:var(--muted);font-size:14px;word-break:break-all;min-width:0}
+  .scorewrap{display:flex;align-items:center;gap:14px;margin-top:14px;flex-wrap:wrap}
+  .score{font-size:36px;font-weight:800;line-height:1}
+  .score small{font-size:14px;color:var(--muted);font-weight:400}
+  .bar{flex:1 1 160px;height:10px;background:var(--code-bg);border-radius:5px;overflow:hidden}
+  .bar i{display:block;height:100%;transition:width .3s}
+  .score-note{color:var(--muted);font-size:13px;margin:4px 0 0}
+  .file-label.over{border-color:var(--accent)}
   .stats{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:14px}
   @media (min-width:560px){.stats{grid-template-columns:repeat(4,1fr)}}
   .stat{background:var(--code-bg);border-radius:12px;padding:10px 12px;min-width:0}
@@ -147,8 +154,8 @@
 
   <section class="card" aria-label="检查本地文件 / Check a local file">
     <h2 id="own-h">检查你自己的 .zip</h2>
-    <p class="hint" id="own-hint">选择本地 ZIP 文件，浏览器只解析中央目录（条目清单），不解压内容。</p>
-    <label class="file-label" for="file-input"><span id="file-label-text">选择本地 .zip 文件<span class="sub">点这里从「文件」App 里选一个压缩包</span></span></label>
+    <p class="hint" id="own-hint">把 .zip 拖到下面（或点选文件），浏览器只解析中央目录（条目清单），不解压内容。</p>
+    <label class="file-label" for="file-input"><span id="file-label-text">拖 .zip 到这里，或点选本地文件<span class="sub">点这里从「文件」App 里选一个压缩包（手机也行）</span></span></label>
     <input type="file" id="file-input" accept=".zip,application/zip">
     <div class="privacy"><span aria-hidden="true">🔒</span><span id="privacy-text"><b>文件不上传。</b>解析全程在你这台设备的浏览器本地完成，本页离线可用、不联网、不收集任何数据。</span></div>
   </section>
@@ -346,8 +353,8 @@ zh:{
   btnEvil:"② 恶意包",btnEvilSub:"../../ 穿越 + 发票.pdf.exe + 嵌套 zip",
   btnGarbled:"③ 中文乱码包",btnGarbledSub:"GBK 文件名、无 UTF-8 标记，看修复预览",
   ownH:"检查你自己的 .zip",
-  ownHint:"选择本地 ZIP 文件，浏览器只解析中央目录（条目清单），不解压内容。",
-  fileLabel:"选择本地 .zip 文件",fileSub:"点这里从「文件」App 里选一个压缩包",
+  ownHint:"把 .zip 拖到下面（或点选文件），浏览器只解析中央目录（条目清单），不解压内容。",
+  fileLabel:"拖 .zip 到这里，或点选本地文件",fileSub:"点这里从「文件」App 里选一个压缩包（手机也行）",
   privacy:"<b>文件不上传。</b>解析全程在你这台设备的浏览器本地完成，本页离线可用、不联网、不收集任何数据。",
   scope:"<b>范围说明（不夸大）：</b>本演示页是简化版，只查 ZIP 的中央目录声明值（不读数据区、不验 CRC），严重级可能与 CLI 不同；完整版 unpackvet CLI 查 ZIP 与未压缩 TAR。体检只能发现目录层面的结构性风险，<b>不是杀毒软件</b>，判「通过体检」也不等于保证文件内容安全（ok ≠ 安全）——来历不明的包，即使体检通过也请谨慎打开里面的程序。",
   project:'unpackvet 是独立的 MIT 开源项目：<a href="https://github.com/xiaoyuzhou21/unpackvet">github.com/xiaoyuzhou21/unpackvet</a>。本页为单文件离线演示，无外部资源。',
@@ -355,6 +362,7 @@ zh:{
   sev:{high:"高",warn:"警告",info:"提示"},
   verdictBad:"⛔ 未通过：拦截",verdictWarn:"⚠️ 警告：谨慎",verdictOk:"✅ 通过体检",
   statEntries:"条目数",statFindings:"发现问题",statExtracted:"解压后约",statRatio:"膨胀比",
+  grade:{bad:"不可解压",warn:"谨慎解压",ok:"可解压"},scoreK:"演示评分（非 CLI 输出）；完整检查用 CLI",
   findingsH:"体检报告：发现列表",
   clean:"目录层面未发现路径穿越、伪装扩展名、乱码、链接或炸弹比例等问题。提醒：通过体检不等于内容杀毒通过（ok ≠ 安全），来历不明的程序仍不要运行。",
   advicePrefix:"修复建议：",
@@ -437,8 +445,8 @@ en:{
   btnEvil:"2. Malicious archive",btnEvilSub:"../../ traversal + invoice.pdf.exe + nested zip",
   btnGarbled:"3. GBK mojibake archive",btnGarbledSub:"GBK filenames, no UTF-8 flag; see the decoded preview",
   ownH:"Check your own .zip",
-  ownHint:"Pick a local ZIP file; the browser only parses the central directory (entry list) and extracts nothing.",
-  fileLabel:"Choose a local .zip file",fileSub:"Tap to pick an archive from your Files app",
+  ownHint:"Drop a .zip below (or tap to pick a file); the browser only parses the central directory (entry list) and extracts nothing.",
+  fileLabel:"Drop a .zip here, or tap to pick a local file",fileSub:"Tap to pick an archive from your Files app (works on phones)",
   privacy:"<b>Nothing is uploaded.</b> Parsing happens entirely in this device's browser; this page works offline, makes no network requests and collects no data.",
   scope:"<b>Scope (no exaggeration):</b> this demo is a simplified subset — it checks only the ZIP central directory's declared values (no data region, no CRC verification), so severities may differ from the CLI; the full unpackvet CLI checks ZIP and uncompressed TAR. A check can only find structural risks at the directory level; it is <b>not antivirus</b>, and passing does not guarantee the contents are safe (ok ≠ safe) — even if an archive of unknown origin passes, be careful opening programs inside it.",
   project:'unpackvet is an independent MIT open-source project: <a href="https://github.com/xiaoyuzhou21/unpackvet">github.com/xiaoyuzhou21/unpackvet</a>. This page is a single-file offline demo with no external resources.',
@@ -446,6 +454,7 @@ en:{
   sev:{high:"high",warn:"warn",info:"info"},
   verdictBad:"⛔ BLOCK",verdictWarn:"⚠️ WARN",verdictOk:"✅ PASS",
   statEntries:"Entries",statFindings:"Findings",statExtracted:"Extracted ≈",statRatio:"Ratio",
+  grade:{bad:"do not extract",warn:"extract with care",ok:"ok to extract"},scoreK:"Demo score (not CLI output); full check via the CLI",
   findingsH:"Report: findings",
   clean:"No path traversal, disguised extensions, mojibake, links or bomb ratios found at the directory level. Reminder: passing is not an antivirus pass (ok ≠ safe); do not run programs of unknown origin.",
   advicePrefix:"Fix: ",
@@ -619,6 +628,13 @@ function renderReport(sourceLabel,byteLength,entries,result,scroll){
   var html="";
   html+='<div class="verdict"><span class="badge '+verdict.cls+'">'+verdict.text+'</span>'
        +'<span class="src">'+esc(sourceLabel)+' · '+fmtBytes(byteLength)+'</span></div>';
+  var score=100;
+  findings.forEach(function(x){score-=x.level==="high"?25:x.level==="warn"?8:2;});
+  score=Math.max(0,Math.min(100,score));
+  var barColor=verdict.cls==="bad"?"var(--bad)":verdict.cls==="warn"?"var(--warn)":"var(--ok)";
+  html+='<div class="scorewrap"><div class="score">'+score+'<small>/100 · '+t.grade[verdict.cls]+'</small></div>'
+       +'<div class="bar"><i style="width:'+score+'%;background:'+barColor+'"></i></div></div>'
+       +'<p class="score-note">'+t.scoreK+'</p>';
   html+='<div class="stats">'
        +'<div class="stat"><div class="k">'+t.statEntries+'</div><div class="v">'+entries.length+'</div></div>'
        +'<div class="stat"><div class="k">'+t.statFindings+'</div><div class="v">'+findings.length+'</div></div>'
@@ -692,15 +708,27 @@ document.getElementById("btn-evil").addEventListener("click",function(){
 document.getElementById("btn-garbled").addEventListener("click",function(){
   checkBytes("sampleGarbled",sampleGarbled());
 });
-document.getElementById("file-input").addEventListener("change",function(ev){
-  var file=ev.target.files&&ev.target.files[0];
+function readLocalFile(file){
   if(!file) return;
   file.arrayBuffer().then(function(buf){
     checkBytes("local",new Uint8Array(buf),true,file.name);
   }).catch(function(){
     renderError(T().readFailed);
   });
+}
+document.getElementById("file-input").addEventListener("change",function(ev){
+  readLocalFile(ev.target.files&&ev.target.files[0]);
   ev.target.value="";
+});
+var dropLabel=document.querySelector(".file-label");
+["dragenter","dragover"].forEach(function(ev){
+  dropLabel.addEventListener(ev,function(e){e.preventDefault();dropLabel.classList.add("over");});
+});
+["dragleave","drop"].forEach(function(ev){
+  dropLabel.addEventListener(ev,function(e){e.preventDefault();dropLabel.classList.remove("over");});
+});
+dropLabel.addEventListener("drop",function(e){
+  readLocalFile(e.dataTransfer.files&&e.dataTransfer.files[0]);
 });
 applyLang();
 </script>
