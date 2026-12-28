@@ -63,7 +63,7 @@ Release 资产实测（2026-12-28）；其他平台会有差异，
 ## 安装
 
 从 [Release 页](https://github.com/xiaoyuzhou21/unpackvet/releases)
-下载对应平台二进制（Linux x86_64、macOS arm64/x86_64、Windows x86_64），或从源码构建（尚未发布到 crates.io）：
+下载对应平台二进制（Linux x86_64、macOS arm64/x86_64、Windows x86_64），或从源码构建：
 
 ```sh
 git clone https://github.com/xiaoyuzhou21/unpackvet.git
@@ -71,6 +71,8 @@ cd unpackvet
 cargo build --release --locked
 ./target/release/unpackvet check some-archive.zip
 ```
+
+有 Rust 工具链也可以从 [crates.io](https://crates.io/crates/unpackvet) 装：`cargo install unpackvet`。
 
 另有单文件离线演示页（[demo/index.html](demo/index.html)，Release
 里也附带；中文默认，可切换 English），在浏览器里检查 ZIP 的中央

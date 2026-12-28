@@ -72,7 +72,7 @@ won't quote a number we haven't measured.
 
 Download a binary (Linux x86_64, macOS arm64/x86_64, Windows x86_64) from the
 [latest release](https://github.com/xiaoyuzhou21/unpackvet/releases),
-or build from source (not yet published to crates.io):
+or build from source:
 
 ```sh
 git clone https://github.com/xiaoyuzhou21/unpackvet.git
@@ -80,6 +80,8 @@ cd unpackvet
 cargo build --release --locked
 ./target/release/unpackvet check some-archive.zip
 ```
+
+With a Rust toolchain, install from [crates.io](https://crates.io/crates/unpackvet): `cargo install unpackvet`.
 
 There is also a single-file offline demo page
 ([demo/index.html](demo/index.html), also attached to the release;
