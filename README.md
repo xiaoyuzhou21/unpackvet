@@ -25,6 +25,12 @@ It is built to be used as a gate: a human runs it before extracting a
 download, and an AI agent or CI job runs it with `--json` and obeys the
 exit code before any extraction step.
 
+## Desktop app (no command line, direct install)
+
+Drag a ZIP/TAR archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, GBK filename mojibake. Never extracts, never modifies the file.
+
+**[⬇️ Download the desktop app (app-v0.1.2)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/app-v0.1.2)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
+
 ## Install (one line / let your AI do it / manual)
 
 macOS / Linux, one line (detects OS/arch, verifies SHA256, installs to `~/.local/bin`, no sudo):

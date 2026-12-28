@@ -1,0 +1,7 @@
+# Tauri / Rust build output
+src-tauri/target/
+src-tauri/gen/
+
+# CLI sidecar is copied in at build time; never committed.
+src-tauri/binaries/*
+!src-tauri/binaries/.gitkeep

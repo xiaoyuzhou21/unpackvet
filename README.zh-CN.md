@@ -20,6 +20,12 @@ GBK 中文编码的文件名（并给出解码后的预览名）。
 它为「当门禁」而设计：人可以在解压下载文件前先跑一遍；AI agent 或
 CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入解压步骤。
 
+## 桌面 App（不用命令行，直接安装）
+
+把 ZIP / TAR 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、中文文件名乱码。只读、永不解压、不改原文件。
+
+**[⬇️ 下载桌面 App（app-v0.1.2）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/app-v0.1.2)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
+
 ## 安装（一键 / 让 AI 装 / 手动）
 
 macOS / Linux 一行搞定（自动识别系统、校验 SHA256、装到 `~/.local/bin`，不用 sudo）：
