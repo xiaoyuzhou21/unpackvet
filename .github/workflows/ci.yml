@@ -165,7 +165,7 @@ jobs:
           cat > release-notes.md <<'EOF'
           ## 中文
 
-          **解压前先体检。** 只读检查 ZIP 与未压缩 TAR：路径穿越（Zip-Slip）、链接逃逸、解压炸弹比例、双扩展名伪装、RTLO 双向文本伪装、控制字符，以及没标 UTF-8 的 GBK 中文文件名乱码（带解码预览）。约 550 KiB，JSON + 退出码供 agent/CI 做门禁。不是解压器、不是杀毒软件——**ok ≠ 安全**。
+          **解压前先体检。** 只读检查 ZIP 与未压缩 TAR：路径穿越（Zip-Slip）、链接逃逸、解压炸弹比例、双扩展名伪装、RTLO 双向文本伪装、控制字符，以及没标 UTF-8 的 GBK 中文文件名乱码（带解码预览）。约 568 KiB，JSON + 退出码供 agent/CI 做门禁。不是解压器、不是杀毒软件——**ok ≠ 安全**。
 
           本版更新：界面双语。`--lang zh|en` 显式优先（任意位置，含 `--help` 与报错），未指定时跟随 locale（`LC_ALL` > `LC_MESSAGES` > `LANG`，含 `zh` 为中文，否则英文），中文用户默认中文；help/体检报告/错误全覆盖双语，JSON 字段名保持英文、值随语言。中文术语统一为体检/警告/高/严重/通过/修复建议。离线演示页中文默认、可切换 English。Release 说明改为双语中文在前。
 
@@ -186,7 +186,7 @@ jobs:
 
           ## English
 
-          **Vet an archive before you extract it.** Read-only pre-extraction checker for ZIP and uncompressed TAR: path traversal (Zip-Slip), escaping symlinks/hardlinks, decompression-bomb ratios, double-extension disguises, RTLO filename spoofing, control characters, and GBK Chinese filename mojibake with a decoded preview. ~550 KiB, JSON + exit codes so agents/CI can gate on it. Not an extractor, not antivirus — **ok ≠ safe**.
+          **Vet an archive before you extract it.** Read-only pre-extraction checker for ZIP and uncompressed TAR: path traversal (Zip-Slip), escaping symlinks/hardlinks, decompression-bomb ratios, double-extension disguises, RTLO filename spoofing, control characters, and GBK Chinese filename mojibake with a decoded preview. ~568 KiB, JSON + exit codes so agents/CI can gate on it. Not an extractor, not antivirus — **ok ≠ safe**.
 
           What's new: bilingual interface. `--lang zh|en` wins (any position, including `--help` and errors); without it the locale decides (`LC_ALL` > `LC_MESSAGES` > `LANG`; containing `zh` means Chinese, otherwise English), so Chinese-locale users get Chinese by default. Help, reports and errors are fully bilingual; JSON field names stay English and values follow the language. The offline demo page is Chinese by default with an English toggle. Release notes are now bilingual, Chinese first.
 

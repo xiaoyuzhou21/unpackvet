@@ -10,7 +10,7 @@
 [![Release](https://img.shields.io/github/v/release/xiaoyuzhou21/unpackvet)](https://github.com/xiaoyuzhou21/unpackvet/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**~550 KiB · read-only · ZIP + uncompressed TAR · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**~568 KiB · read-only · ZIP + uncompressed TAR · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
 `unpackvet` is a small, read-only pre-extraction checker for ZIP and
 uncompressed TAR archives. It inspects archive metadata — entry names,
@@ -64,10 +64,9 @@ unpackvet replaces exactly one slice of the archive workflow: the
 ## Status
 
 v0.1.2 — bilingual interface (`--lang zh|en`, locale-following by
-default). Binary size ~550 KiB (563,048 bytes measured on the v0.1.1
-Linux x86_64 release build, stripped, 2026-12-27; v0.1.2 not
-re-measured). Other platforms will differ; we won't quote a number
-we haven't measured.
+default). Binary size: 581,264 bytes (~568 KiB), the v0.1.2 Linux
+x86_64 release asset (2026-12-28). Other platforms will differ; we
+won't quote a number we haven't measured.
 
 ## Install
 

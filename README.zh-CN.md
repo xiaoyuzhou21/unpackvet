@@ -8,7 +8,7 @@
 [![Release](https://img.shields.io/github/v/release/xiaoyuzhou21/unpackvet)](https://github.com/xiaoyuzhou21/unpackvet/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**约 550 KiB · 只读 · ZIP + 未压缩 TAR · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**约 568 KiB · 只读 · ZIP + 未压缩 TAR · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
 `unpackvet` 是一个小巧、只读的解压前检查工具，面向 ZIP 和**未压缩的**
 TAR 压缩包。它只检查压缩包的元数据——条目名、链接、声明的大小与
@@ -56,9 +56,9 @@ unpackvet 只替代压缩包工作流中的一个切片：**解压前检查**。
 ## 状态
 
 v0.1.2——界面双语（`--lang zh|en`，默认跟随 locale，中文用户默认中文）。
-二进制体积约 550 KiB（563,048 字节为 v0.1.1 资产 2026-12-27 在
-Linux x86_64 上 release 构建并 strip 后实测，v0.1.2 未复测）；
-其他平台会有差异，没实测过的数字我们不报。
+二进制体积 581,264 字节（约 568 KiB），v0.1.2 Linux x86_64
+Release 资产实测（2026-12-28）；其他平台会有差异，
+没实测过的数字我们不报。
 
 ## 安装
 
