@@ -658,6 +658,7 @@ fn validate_entries(
     }
     let mut file_paths: HashSet<String> = HashSet::new();
     let mut folded_files: HashMap<String, String> = HashMap::new();
+    let mut normalized_files: HashMap<String, String> = HashMap::new();
     let mut dir_paths: HashSet<String> = HashSet::new();
     for e in entries {
         let refuse = |refusals: &mut Vec<String>, zh: &str, en: &str| {
@@ -839,7 +840,29 @@ fn validate_entries(
                         });
                     }
                     _ => {
-                        folded_files.insert(folded, rel);
+                        folded_files.insert(folded, rel.clone());
+                    }
+                }
+                // NFC/NFD 同名在规范化不敏感文件系统（APFS/HFS+）
+                // 上互相覆盖，与大小写冲突同等拒绝；纯大小写差异
+                // 已在上面拒绝，不重复。
+                let nkey = crate::normalize::nfd_key(&rel.to_lowercase());
+                match normalized_files.get(&nkey) {
+                    Some(prev) if *prev != rel && prev.to_lowercase() != rel.to_lowercase() => {
+                        refusals.push(if lang.is_zh() {
+                            format!(
+                                "条目「{}」与「{prev}」是同一名字的不同 Unicode 写法（NFC/NFD），在规范化不敏感文件系统上会互相覆盖，拒绝解压（Linux 上可用 --policy linux）",
+                                e.name
+                            )
+                        } else {
+                            format!(
+                                "entry \"{}\" is the same name as \"{prev}\" in a different Unicode spelling (NFC/NFD) and would collide on a normalization-insensitive filesystem; refusing (on Linux, --policy linux allows it)",
+                                e.name
+                            )
+                        });
+                    }
+                    _ => {
+                        normalized_files.entry(nkey).or_insert(rel);
                     }
                 }
             }

@@ -709,6 +709,36 @@ fn case_collision_blocked() {
 }
 
 #[test]
+fn normalization_collision_blocked() {
+    // NFC café.txt (U+00E9) vs NFD café.txt (e + U+0301): the same
+    // name on normalization-insensitive filesystems (APFS/HFS+).
+    let bytes = build_zip(&[z("caf\u{00E9}.txt", b"a"), z("cafe\u{0301}.txt", b"b")]);
+    let (code, stdout, _) = run_unpackvet("nfc.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.contains("\"code\":\"NORMALIZATION_COLLISION\""),
+        "{stdout}"
+    );
+    // Linux preset: informational only, does not block.
+    let (code, stdout, _) = run_unpackvet("nfc.zip", &bytes, &["--json", "--policy", "linux"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(
+        stdout.contains("\"code\":\"NORMALIZATION_COLLISION\""),
+        "{stdout}"
+    );
+    // Pure case difference reports CASE_COLLISION only, no double.
+    let bytes = build_zip(&[z("Readme.txt", b"a"), z("README.txt", b"b")]);
+    let (_, stdout, _) = run_unpackvet("case.zip", &bytes, &["--json"]);
+    assert!(!stdout.contains("NORMALIZATION_COLLISION"), "{stdout}");
+    // Extract refuses by default and writes nothing.
+    let bytes = build_zip(&[z("caf\u{00E9}.txt", b"a"), z("cafe\u{0301}.txt", b"b")]);
+    let (code, stdout, _, dir, dest) = run_extract("nfc.zip", &bytes, &[]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!dest.exists(), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn duplicate_nested_encrypted_reserved_long() {
     let mut enc = z("secret.txt", b"x");
     enc.flags |= 0x0001; // 加密位

@@ -24,6 +24,7 @@ mod extract;
 mod inflate;
 mod json;
 mod mcp;
+mod normalize;
 mod scan;
 
 use std::collections::HashMap;
@@ -254,6 +255,12 @@ impl Policy {
         // the linux preset treats them as informational (extract
         // --policy linux likewise allows case-differing entries).
         if self == Policy::Linux && code == "CASE_COLLISION" {
+            return Severity::Info;
+        }
+        // Same reasoning for Unicode normalization collisions:
+        // they bite on normalization-insensitive filesystems
+        // (APFS/HFS+), not on a typical Linux filesystem.
+        if self == Policy::Linux && code == "NORMALIZATION_COLLISION" {
             return Severity::Info;
         }
         sev
@@ -3885,6 +3892,7 @@ fn build_report(
     // 重复 / 大小写冲突（全包范围）。
     let mut exact: HashMap<&str, u64> = HashMap::new();
     let mut folded: HashMap<String, &str> = HashMap::new();
+    let mut normalized: HashMap<String, &str> = HashMap::new();
     for e in entries {
         let count = exact.entry(e.name.as_str()).or_insert(0);
         *count += 1;
@@ -3928,6 +3936,41 @@ fn build_report(
             }
             _ => {
                 folded.insert(key, e.name.as_str());
+            }
+        }
+        // Unicode 规范化冲突（NFC vs NFD 同名）：在 APFS/HFS+ 等
+        // 规范化不敏感文件系统上是同一个文件。键 = 小写名的 NFD，
+        // 这样「大小写+规范化」双差异也抓；纯大小写差异已由
+        // CASE_COLLISION 报告，不重复报。
+        let nkey = normalize::nfd_key(&e.name.replace('\\', "/").to_lowercase());
+        match normalized.get(&nkey) {
+            Some(prev)
+                if *prev != e.name.as_str()
+                    && prev.replace('\\', "/").to_lowercase()
+                        != e.name.replace('\\', "/").to_lowercase() =>
+            {
+                findings.push(Finding::new(
+                    Severity::High,
+                    "NORMALIZATION_COLLISION",
+                    e.name.clone(),
+                    if lang.is_zh() {
+                        format!(
+                            "和包里的「{prev}」是同一名字的不同 Unicode 写法（NFC/NFD），在 macOS 等规范化不敏感文件系统上解压会互相覆盖"
+                        )
+                    } else {
+                        format!(
+                            "is the same name as \"{prev}\" in a different Unicode spelling (NFC/NFD); on normalization-insensitive filesystems such as macOS APFS they overwrite each other on extraction"
+                        )
+                    },
+                    pick(
+                        lang,
+                        "先别直接解压；让发送方统一改名，或在规范化敏感的文件系统里处理",
+                        "do not extract directly; ask the sender to rename, or handle it on a normalization-sensitive filesystem",
+                    ),
+                ));
+            }
+            _ => {
+                normalized.entry(nkey).or_insert(e.name.as_str());
             }
         }
     }
@@ -5940,6 +5983,11 @@ const SARIF_RULES: &[(&str, &str, &str)] = &[
         "error",
     ),
     ("CASE_COLLISION", "Entries differ only by case", "error"),
+    (
+        "NORMALIZATION_COLLISION",
+        "Entries are the same name in different Unicode spellings (NFC/NFD)",
+        "error",
+    ),
     (
         "UNSUPPORTED_FORMAT",
         "Recognised but unsupported archive format",

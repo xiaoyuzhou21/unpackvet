@@ -46,7 +46,7 @@ strict` be the extraction step.
 
 Drag a ZIP/TAR/gzip/bzip2 archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, legacy-encoding filename mojibake. The app never extracts and never modifies the file (controlled extraction is CLI-only: `unpackvet extract --policy strict`).
 
-**[⬇️ Download the desktop app (v0.5.0, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.0)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
+**[⬇️ Download the desktop app (v0.5.1, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.1)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
 
 ## Install (one line / let your AI do it / manual)
 
@@ -111,6 +111,12 @@ unpackvet covers two slices of the archive workflow: the
 
 ## Status
 
+v0.5.1 — **Unicode normalization collisions blocked** (new high
+`NORMALIZATION_COLLISION`: NFC vs NFD spellings of the same name
+collide on macOS APFS/HFS+; `extract` refuses them except under
+`--policy linux`, which reports them as info; hand-written NFD
+keys from a Unicode 15.0 canonical-decomposition table, no new
+dependency, compatibility forms not folded). Fixes issue #4.
 v0.5.0 — **bzip2 support** (`.tar.bz2`/`.tbz2` and single-file
 `.bz2` in check + extract + nested recursion; hand-written
 zero-dependency decoder, block + combined CRC verified,
@@ -218,7 +224,7 @@ unpackvet mcp [--lang zh|en]   # MCP server (stdio, read-only check_archive)
 | `strict` | `warn` | 50 | broad warn→high (nested/unknown-inner/encoding/executable/encrypted/duplicate/case/windows/long-path/unsupported-entry); extract: tightest limits, Windows-name refusal, executable bits stripped |
 | `strict-ci` | `warn` | 50 | none (any warning blocks) |
 | `windows` | `high` | 100 | `WINDOWS_RESERVED`/`LONG_PATH`/`CASE_COLLISION` warn→high |
-| `linux` | `high` | 100 | `SYMLINK`/`HARDLINK` warn→high; `WINDOWS_RESERVED`/`LONG_PATH` warn→info; `CASE_COLLISION` →info |
+| `linux` | `high` | 100 | `SYMLINK`/`HARDLINK` warn→high; `WINDOWS_RESERVED`/`LONG_PATH` warn→info; `CASE_COLLISION`/`NORMALIZATION_COLLISION` →info |
 | `agent` | `warn` | 50 | `NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN`/`BZIP2_INNER_UNKNOWN`/`ENCODING_LEGACY`/`EXECUTABLE`/`ENCRYPTED` warn→high (a recursively checked-clean nested archive is `info` and does not block) |
 | `release` | `warn` | 20 | `DUPLICATE_ENTRY`/`CASE_COLLISION`/`ENCODING_LEGACY`/`NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN`/`BZIP2_INNER_UNKNOWN` warn→high |
 
@@ -292,7 +298,7 @@ can waive**:
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.5.0
+- uses: xiaoyuzhou21/unpackvet@v0.5.1
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -354,7 +360,7 @@ unpackvet check examples/evil.zip --json --lang en
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -470,6 +476,7 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 | `ENCRYPTED`                | high     | Entry is encrypted, so its contents cannot be verified before extraction.       |
 | `DOUBLE_EXTENSION`         | high     | Name disguises its real type, e.g. `invoice.pdf.exe` or `photo.jpg.scr`.        |
 | `CASE_COLLISION`           | high     | Two entries differ only by case (`Readme.md` vs `README.md`) — they collide on case-insensitive filesystems. |
+| `NORMALIZATION_COLLISION`  | high     | Two entries are the same name in different Unicode spellings (NFC vs NFD, e.g. `café.txt` with U+00E9 vs e + U+0301) — they collide on normalization-insensitive filesystems (macOS APFS/HFS+); `extract` refuses them (except `--policy linux`). Canonical decomposition table is Unicode 15.0; compatibility forms (ﬁ etc.) are not folded. |
 | `UNSUPPORTED_FORMAT`       | high, exit `2` | xz/zstd-compressed TAR, RAR, 7z etc. — explicitly reported, never pretended checked. |
 | `GZIP_INNER_UNKNOWN` / `BZIP2_INNER_UNKNOWN` | warn | Single-file gzip/bzip2 with unknown inner type: the whole stream was verified and its size measured, but only the outer layer was checked; inner contents were not checked. |
 | `MALWARE_DETECTED` | critical (`--content-scan`) | External ClamAV flags the entry contents as malware (signature in message). |

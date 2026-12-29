@@ -57,6 +57,7 @@ unpackvet check suspicious.tar.gz --fail-on warn   # 更严门禁 / stricter gat
 | `ENCRYPTED` | high | 条目已加密，解压前无法验证内容 / encrypted entry, contents unverifiable |
 | `DOUBLE_EXTENSION` | high | 文件名伪装真实类型，如 `invoice.pdf.exe` / disguised double extension |
 | `CASE_COLLISION` | high | 两条目仅大小写不同，大小写不敏感文件系统上会冲突 / case-only name collision |
+| `NORMALIZATION_COLLISION` | high | 两条目是同一名字的 NFC/NFD 不同写法，规范化不敏感文件系统（APFS/HFS+）上会冲突；extract 拒绝（linux 策略除外）/ NFC vs NFD same-name collision |
 | `BIDI_SPOOF` | high | 文件名含双向文本控制符（U+202A–U+202E、U+2066–U+2069），可视觉调换扩展名；U+200E/U+200F 不报 / bidi control chars in name |
 | `CONTROL_CHARS` | high | 文件名含控制字符（如 ESC），终端列出可注入转义序列 / control chars in name |
 | `INVISIBLE_CHARS` | high | 文件名含不可见格式字符（U+200B/U+FEFF/U+00AD/U+2060–U+2064/U+206A–U+206F/U+180E/标签字符），显示名≠真名；U+200C/U+200D 连接与方向标记不报；extract 硬拒绝 / invisible format chars in name; ZWNJ/ZWJ and direction marks not flagged |

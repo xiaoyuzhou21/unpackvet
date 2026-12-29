@@ -10,6 +10,24 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.1] — 2026-12-30
+
+### Added
+
+- **`NORMALIZATION_COLLISION` (high)**: two entries that are the
+  same name in different Unicode spellings (NFC vs NFD, e.g.
+  `café.txt` with U+00E9 vs e + U+0301) are now blocked in
+  `check` and refused by `extract` — on normalization-insensitive
+  filesystems (macOS APFS/HFS+) they are one file and silently
+  overwrite each other. `--policy linux` demotes the finding to
+  info and lets `extract` proceed, mirroring `CASE_COLLISION`.
+  Keys are hand-written NFD (recursive canonical decomposition +
+  canonical ordering, Hangul syllables algorithmic) from an
+  embedded Unicode 15.0 table — no new dependency. Honest
+  limits: compatibility forms (ﬁ, ①, …) are not folded
+  (filesystems do not fold them either), and characters assigned
+  after Unicode 15.0 pass through undecomposed. Fixes #4.
+
 ## [0.5.0] — 2026-12-29
 
 ### Added

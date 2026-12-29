@@ -38,7 +38,7 @@ jobs:
       #    这样「被拦下的包」也能在 Code Scanning 里看到原因。
       - name: Vet archive with unpackvet
         id: unpackvet
-        uses: xiaoyuzhou21/unpackvet@v0.5.0
+        uses: xiaoyuzhou21/unpackvet@v0.5.1
         with:
           path: dist/release.tar.gz   # 换成你要体检的包
           policy: strict-ci
@@ -108,7 +108,7 @@ jobs:
       #    in Code Scanning.
       - name: Vet archive with unpackvet
         id: unpackvet
-        uses: xiaoyuzhou21/unpackvet@v0.5.0
+        uses: xiaoyuzhou21/unpackvet@v0.5.1
         with:
           path: dist/release.tar.gz   # the archive to vet
           policy: strict-ci

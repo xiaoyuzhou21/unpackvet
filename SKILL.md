@@ -68,7 +68,7 @@ and do not extract first and check later.
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "file": "downloads.zip",
   "format": "zip",
   "entries": 128,
@@ -176,6 +176,7 @@ and do not extract first and check later.
 | `CRC_MISMATCH` | high | Block. Nested ZIP entry content does not match its CRC (corrupt/tampered). |
 | `UNSUPPORTED_ENTRY` | warn | Unknown entry type (e.g. TAR sparse); `extract` refuses it. |
 | `CASE_COLLISION` | high | Block; entries collide on case-insensitive filesystems. |
+| `NORMALIZATION_COLLISION` | high | Block; same name in different Unicode spellings (NFC/NFD), collide on normalization-insensitive filesystems (macOS APFS). |
 | `DUPLICATE_ENTRY` | warn | Warn; later entries silently overwrite earlier ones. |
 | `WINDOWS_RESERVED` | warn | Warn; extraction on Windows will fail or rename. |
 | `ENCODING_LEGACY` | warn | Show `preview`; ask/confirm filename encoding for extraction. |
