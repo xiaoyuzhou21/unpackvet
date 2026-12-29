@@ -418,8 +418,11 @@ zh:{
       "压缩后 "+fmtBytes(comp)+"，解开 "+fmtBytes(uncomp)+"（约 "+Math.round(ratio)+" 倍）。文本类文件可能正常，但值得留意。",
       "留意磁盘空间，来源不明时先别解。"];},
     duplicate:function(name){return ["重名条目："+name,
-      "同名条目出现多次，解压时后者会覆盖前者，可能被用来偷换文件。",
+      "同一规范化路径出现多次（./a.txt 与 a.txt 算同一路径），解压时后者会覆盖前者，可能被用来偷换文件。",
       "逐个核对，确认哪一份才是你要的。"];},
+    pathConflict:function(name){return ["路径结构冲突："+name,
+      "文件与目录同路径，或条目位于文件之下，解压结果取决于条目顺序与工具。",
+      "不要直接解压，让发送方去掉其中一条或改名。"];},
     caseCollision:function(a,b){return ["大小写冲突："+a+" 与 "+b,
       "两个文件名只差大小写。在 macOS/Windows 的默认文件系统上它们会互相覆盖。",
       "解压前先改名区分，或在大小写敏感的目录里处理。"];},
@@ -510,8 +513,11 @@ en:{
       fmtBytes(comp)+" compressed expands to "+fmtBytes(uncomp)+" (about "+Math.round(ratio)+"x). Text files can look like this, but it is worth noticing.",
       "Watch disk space; do not extract yet if the source is unknown."];},
     duplicate:function(name){return ["Duplicate entry: "+name,
-      "The same name appears more than once; on extraction the later copy overwrites the earlier one, which can be used to swap files.",
+      "The same canonical path appears more than once (./a.txt and a.txt are one path); on extraction the later copy overwrites the earlier one, which can be used to swap files.",
       "Check each copy and confirm which one you actually want."];},
+    pathConflict:function(name){return ["Path conflict: "+name,
+      "A directory and a file claim the same path, or an entry sits under a file; extraction depends on entry order and tool.",
+      "Do not extract directly; ask the sender to drop one of them or rename."];},
     caseCollision:function(a,b){return ["Case collision: "+a+" vs "+b,
       "The two names differ only by case. On the default macOS/Windows filesystems they overwrite each other.",
       "Rename to distinguish them before extracting, or handle them in a case-sensitive directory."];},
@@ -562,7 +568,9 @@ function analyze(entries){
     findings.push({level:level,title:parts[0],detail:parts[1],advice:parts[2]});
   }
   var totalComp=0,totalUncomp=0;
-  var seenExact={},seenLower={};
+  var seenExact={},seenLower={},seenKind={},filePaths={};
+  function canon(n){return n.replace(/\\/g,"/").split("/").filter(function(x){return x!==""&&x!==".";}).join("/");}
+  entries.forEach(function(e){if(!e.isDir&&!e.isSymlink)filePaths[canon(e.displayName)]=true;});
 
   entries.forEach(function(e){
     var name=e.displayName;
@@ -593,12 +601,20 @@ function analyze(entries){
       else if(ratio>50) add("info",f.ratioHigh(name,e.compSize,e.uncompSize,ratio));
     }
 
-    if(seenExact[name]) add("warn",f.duplicate(name));
-    seenExact[name]=true;
-    var lower=name.toLowerCase();
-    if(seenLower[lower]&&seenLower[lower]!==name)
+    var cp=canon(name);
+    if(cp){
+      if(seenKind[cp]!==undefined&&seenKind[cp]!==!!e.isDir) add("high",f.pathConflict(name));
+      else if(seenExact[cp]&&!e.isDir) add("warn",f.duplicate(name));
+      if(seenKind[cp]===undefined) seenKind[cp]=!!e.isDir;
+      seenExact[cp]=true;
+      var segs=cp.split("/"),pref="";
+      for(var i=0;i<segs.length-1;i++){pref=pref?pref+"/"+segs[i]:segs[i];
+        if(filePaths[pref]){add("high",f.pathConflict(name));break;}}
+    }
+    var lower=cp.toLowerCase();
+    if(seenLower[lower]&&canon(seenLower[lower])!==cp)
       add("warn",f.caseCollision(seenLower[lower],name));
-    seenLower[lower]=name;
+    if(!seenLower[lower]) seenLower[lower]=name;
 
     if(/(^|\/)__MACOSX\//.test(name)||/(^|\/)\.DS_Store$/.test(name))
       add("info",f.noise(name));

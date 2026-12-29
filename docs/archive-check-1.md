@@ -80,7 +80,8 @@ unpackvet check suspicious.tar.gz --fail-on warn   # 更严门禁 / stricter gat
 | `SIZE_MISMATCH` / `DATA_CORRUPT` / `DATA_UNVERIFIED` | high | `--verify-data`：实际大小≠声明 / 数据流损坏 / 方法不支持深度校验 / deep-mode size, corruption, unverifiable method |
 | `BUDGET_EXCEEDED` | high | 资源预算超限（输入/条目/深度/链接/发现/报告/时间/校验输出），超限部分未查完、阻断 / resource budget exceeded, blocked |
 | `UNSUPPORTED_ENTRY` | warn | 不认识的条目类型（如 TAR 稀疏文件）/ unrecognised entry type |
-| `DUPLICATE_ENTRY` | warn | 同一条目路径出现多次，后者静默覆盖前者 / duplicate entry path |
+| `DUPLICATE_ENTRY` | warn | 同一规范化提取路径（./ 与空段不算不同文件）出现多次，后者静默覆盖前者；重复目录条目不报 / duplicate canonical extraction path |
+| `PATH_CONFLICT` | high | 文件与目录同路径（d/ 与 d），或条目位于文件之下（a 与 a/b.txt），解压结果取决于顺序与工具；符号链接祖先只报 LINK_THROUGH / file/directory path conflict |
 | `WINDOWS_RESERVED` | warn | Windows 保留设备名（CON/PRN/AUX/NUL/CONIN$/CONOUT$/COM1–9/LPT1–9/上标 COM¹–³、LPT¹–³）、非法字符、或以空格/点结尾 / Windows-reserved or illegal name |
 | `ENCODING_LEGACY` | warn | ZIP 条目名非 ASCII 且未标 UTF-8（或标了却非法），启发式推测 GBK/Big5/Shift_JIS/EUC-KR 并在消息里报推测编码，解码展示，另带 `encoding` 审计字段（`raw_hex`/`guess`/`confidence`/`alternatives`，confidence 是启发式分数非概率）；合法 UTF-8 漏标也会报并明说（已知误报形态），短名推测可能猜错 / legacy-encoded name, guessed-encoding preview with auditable `encoding` field |
 

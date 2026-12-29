@@ -3874,6 +3874,32 @@ fn has_traversal(name: &str) -> bool {
     name.replace('\\', "/").split('/').any(|c| c == "..")
 }
 
+/// The path an entry actually lands on when extracted, for
+/// collision purposes: `.` segments and empty segments (leading
+/// `./`, `a//b`, trailing `/`) do not create distinct files, so
+/// `./a.txt`, `a.txt` and `x/./y.txt` vs `x/y.txt` are the same
+/// extraction path even though the raw names differ. `..`
+/// segments are kept (already critical on their own; resolving
+/// them here could merge paths extractors treat differently).
+/// With `backslash_separator`, `\` counts as a separator (the
+/// Windows view the case/normalization checks already use);
+/// without it, a backslash stays a literal filename character,
+/// so duplicate detection does not double-report the
+/// `a\b.txt` vs `a/b.txt` pair CASE_COLLISION already covers.
+fn canonical_entry_path(name: &str, backslash_separator: bool) -> String {
+    let unified;
+    let n: &str = if backslash_separator {
+        unified = name.replace('\\', "/");
+        &unified
+    } else {
+        name
+    };
+    n.split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn build_report(
     file: &str,
     format: &'static str,
@@ -3889,33 +3915,139 @@ fn build_report(
         None => entries.iter().map(|e| e.compressed).sum(),
     };
 
-    // 重复 / 大小写冲突（全包范围）。
-    let mut exact: HashMap<&str, u64> = HashMap::new();
+    // 重复 / 大小写 / 规范化冲突 + 文件-目录结构冲突（全包范围）。
+    // 碰撞键一律用规范化提取路径（去掉 ./ 与空段）：./a.txt 与
+    // a.txt 落到同一个文件，只比原始名字会漏报，extract 也早已
+    // 按规范化路径拒绝——check 必须与 extract 一致。
+    // 同一规范化路径的计数：(目录条目数, 非目录条目数, 首个非目录名)
+    let mut by_path: HashMap<String, (u64, u64, String)> = HashMap::new();
     let mut folded: HashMap<String, &str> = HashMap::new();
     let mut normalized: HashMap<String, &str> = HashMap::new();
+    // 非目录、非符号链接条目的规范化路径（结构冲突的祖先判定；
+    // 符号链接祖先由 LINK_THROUGH 单独报告，不重复）。
+    let mut file_paths: HashMap<String, &str> = HashMap::new();
     for e in entries {
-        let count = exact.entry(e.name.as_str()).or_insert(0);
-        *count += 1;
-        if *count == 2 {
-            findings.push(Finding::new(
-                Severity::Warn,
-                "DUPLICATE_ENTRY",
-                e.name.clone(),
-                pick(
-                    lang,
-                    "包里有重名的文件，解压时后面的会盖掉前面的",
-                    "the archive contains duplicate names; on extraction the later copy overwrites the earlier one",
-                ),
-                pick(
-                    lang,
-                    "确认这是不是你想要的；不确定就先别解压，问发送方",
-                    "confirm this is intended; if unsure, do not extract yet — ask the sender",
-                ),
-            ));
+        if !e.is_dir && !e.is_symlink {
+            file_paths
+                .entry(canonical_entry_path(&e.name, true))
+                .or_insert(e.name.as_str());
         }
-        let key = e.name.replace('\\', "/").to_lowercase();
+    }
+    for e in entries {
+        let canon = canonical_entry_path(&e.name, true);
+        if !canon.is_empty() {
+            let slot = by_path
+                .entry(canonical_entry_path(&e.name, false))
+                .or_insert((0, 0, String::new()));
+            if e.is_dir {
+                slot.0 += 1;
+                if slot.0 == 1 && slot.1 >= 1 {
+                    findings.push(Finding::new(
+                        Severity::High,
+                        "PATH_CONFLICT",
+                        e.name.clone(),
+                        if lang.is_zh() {
+                            format!(
+                                "和包里的文件「{}」是同一路径：一条是目录、一条是文件，解压结果取决于条目顺序",
+                                slot.2
+                            )
+                        } else {
+                            format!(
+                                "is the same path as the file \"{}\" in the archive: one entry is a directory, the other a file, so extraction depends on entry order",
+                                slot.2
+                            )
+                        },
+                        pick(
+                            lang,
+                            "不要直接解压；让发送方去掉其中一条或改名",
+                            "do not extract directly; ask the sender to drop one of them or rename",
+                        ),
+                    ));
+                }
+            } else {
+                slot.1 += 1;
+                if slot.1 == 1 {
+                    slot.2 = e.name.clone();
+                    if slot.0 >= 1 {
+                        findings.push(Finding::new(
+                            Severity::High,
+                            "PATH_CONFLICT",
+                            e.name.clone(),
+                            if lang.is_zh() {
+                                "包里有同路径的目录条目：一条是文件、一条是目录，解压结果取决于条目顺序".to_string()
+                            } else {
+                                "a directory entry has the same path: one entry is a file, the other a directory, so extraction depends on entry order".to_string()
+                            },
+                            pick(
+                                lang,
+                                "不要直接解压；让发送方去掉其中一条或改名",
+                                "do not extract directly; ask the sender to drop one of them or rename",
+                            ),
+                        ));
+                    }
+                }
+                if slot.1 == 2 {
+                    findings.push(Finding::new(
+                        Severity::Warn,
+                        "DUPLICATE_ENTRY",
+                        e.name.clone(),
+                        if lang.is_zh() {
+                            format!(
+                                "和包里的「{}」解压到同一路径（./ 与空段不算不同文件），后面的会盖掉前面的",
+                                slot.2
+                            )
+                        } else {
+                            format!(
+                                "extracts to the same path as \"{}\" in the archive (./ and empty segments are not distinct files); the later copy overwrites the earlier one",
+                                slot.2
+                            )
+                        },
+                        pick(
+                            lang,
+                            "确认这是不是你想要的；不确定就先别解压，问发送方",
+                            "confirm this is intended; if unsure, do not extract yet — ask the sender",
+                        ),
+                    ));
+                }
+            }
+            // 文件祖先冲突：非目录条目 a 之下还有 a/b，解压时
+            // a 已是文件、建不了目录，结果取决于顺序与工具。
+            let mut prefix = String::new();
+            let segments: Vec<&str> = canon.split('/').collect();
+            for seg in &segments[..segments.len().saturating_sub(1)] {
+                if !prefix.is_empty() {
+                    prefix.push('/');
+                }
+                prefix.push_str(seg);
+                if let Some(ancestor) = file_paths.get(&prefix) {
+                    findings.push(Finding::new(
+                        Severity::High,
+                        "PATH_CONFLICT",
+                        e.name.clone(),
+                        if lang.is_zh() {
+                            format!(
+                                "位于包里的文件「{ancestor}」之下：父路径已是文件、建不了目录，解压结果取决于条目顺序与工具"
+                            )
+                        } else {
+                            format!(
+                                "sits under the file \"{ancestor}\" in the archive: the parent path is a file, not a directory, so extraction depends on entry order and tool"
+                            )
+                        },
+                        pick(
+                            lang,
+                            "不要直接解压；让发送方去掉其中一条或改名",
+                            "do not extract directly; ask the sender to drop one of them or rename",
+                        ),
+                    ));
+                    break;
+                }
+            }
+        }
+        let key = canon.to_lowercase();
         match folded.get(&key) {
-            Some(prev) if *prev != e.name.as_str() => {
+            Some(prev)
+                if canonical_entry_path(prev, false) != canonical_entry_path(&e.name, false) =>
+            {
                 findings.push(Finding::new(
                     Severity::High,
                     "CASE_COLLISION",
@@ -3935,19 +4067,18 @@ fn build_report(
                 ));
             }
             _ => {
-                folded.insert(key, e.name.as_str());
+                folded.entry(key).or_insert(e.name.as_str());
             }
         }
         // Unicode 规范化冲突（NFC vs NFD 同名）：在 APFS/HFS+ 等
-        // 规范化不敏感文件系统上是同一个文件。键 = 小写名的 NFD，
-        // 这样「大小写+规范化」双差异也抓；纯大小写差异已由
-        // CASE_COLLISION 报告，不重复报。
-        let nkey = normalize::nfd_key(&e.name.replace('\\', "/").to_lowercase());
+        // 规范化不敏感文件系统上是同一个文件。键 = 小写规范化
+        // 路径的 NFD，这样「大小写+规范化」双差异也抓；纯大小写
+        // 差异已由 CASE_COLLISION 报告，不重复报。
+        let nkey = normalize::nfd_key(&canon.to_lowercase());
         match normalized.get(&nkey) {
             Some(prev)
-                if *prev != e.name.as_str()
-                    && prev.replace('\\', "/").to_lowercase()
-                        != e.name.replace('\\', "/").to_lowercase() =>
+                if canonical_entry_path(prev, false).to_lowercase()
+                    != canonical_entry_path(&e.name, false).to_lowercase() =>
             {
                 findings.push(Finding::new(
                     Severity::High,
@@ -3977,12 +4108,7 @@ fn build_report(
 
     // 符号链接目录 + 其下条目：解压时后者可能顺着链接写到包外
     // （与条目顺序无关地判定；合法包不应同时含链接目录和其下文件）。
-    let norm = |n: &str| {
-        n.replace('\\', "/")
-            .trim_start_matches("./")
-            .trim_end_matches('/')
-            .to_string()
-    };
+    let norm = |n: &str| canonical_entry_path(n, true);
     let symlink_dirs: Vec<String> = entries
         .iter()
         .filter(|e| e.is_symlink)
@@ -6013,6 +6139,11 @@ const SARIF_RULES: &[(&str, &str, &str)] = &[
         "DUPLICATE_ENTRY",
         "Duplicate entry path overwrites earlier copy",
         "warning",
+    ),
+    (
+        "PATH_CONFLICT",
+        "File/directory path conflict (same path, or entry under a file)",
+        "error",
     ),
     (
         "WINDOWS_RESERVED",

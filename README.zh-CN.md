@@ -37,7 +37,7 @@ CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入�
 
 把 ZIP / TAR / tar.gz / tar.bz2 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码文件名乱码。App 只读、永不解压落盘、不改原文件（受控解压仅 CLI：`unpackvet extract --policy strict`）。
 
-**[⬇️ 下载桌面 App（v0.5.1，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.1)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
+**[⬇️ 下载桌面 App（v0.5.2，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.2)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
 
 ## 安装（一键 / 让 AI 装 / 手动）
 
@@ -91,6 +91,11 @@ unpackvet 覆盖压缩包工作流的两个切片：**解压前检查**（`check
 
 ## 状态
 
+v0.5.2——**规范化路径碰撞与文件/目录结构冲突**（`./a.txt` 与
+`a.txt`、`x/./y.txt` 与 `x/y.txt` 这类规范化后同路径的条目，
+`check` 现在报 `DUPLICATE_ENTRY`，不再报 ok 而 `extract` 拒绝；
+新增 high 级 `PATH_CONFLICT`：目录与文件同路径 `d/`+`d`、条目位于
+文件之下 `a`+`a/b.txt`，解压结果取决于顺序与工具，默认阻断）。
 v0.5.1——**Unicode 规范化同名碰撞阻断**（新增 high 级
 `NORMALIZATION_COLLISION`：NFC 与 NFD 两种写法的同名文件在
 macOS APFS/HFS+ 上互相覆盖；`extract` 拒绝解压，`--policy
@@ -247,7 +252,7 @@ unpackvet extract release.tar.gz --to ./out --policy strict --json
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.5.1
+- uses: xiaoyuzhou21/unpackvet@v0.5.2
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -302,7 +307,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -420,7 +425,8 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
 | `NESTED_LIMIT`             | warn   | 嵌套包超过递归深度（3）/单包（64 MiB）/总量（256 MiB）/个数（128）限额，未检查（防递归炸弹）。 |
 | `CRC_MISMATCH`             | high   | 嵌套 ZIP 条目 CRC32 与内容对不上（损坏或被篡改）。`extract` 时任何条目 CRC 对不上都会中止并清理。 |
 | `UNSUPPORTED_ENTRY`        | warn   | 不认识的条目类型（如 TAR 稀疏文件/卷标）；各解压工具处理不一致，`extract` 拒绝这类条目。 |
-| `DUPLICATE_ENTRY`          | warn   | 同一条目路径出现多次，后者会静默覆盖前者。                               |
+| `DUPLICATE_ENTRY`          | warn   | 同一规范化提取路径出现多次（`./a.txt` 与 `a.txt`、`x/./y.txt` 与 `x/y.txt` 算同一路径），后者会静默覆盖前者；重复目录条目不报。 |
+| `PATH_CONFLICT`            | high   | 文件与目录同路径（`d/` 与 `d`），或条目位于文件之下（`a` 与 `a/b.txt`）：解压结果取决于条目顺序与工具，默认阻断。符号链接祖先只报 `LINK_THROUGH`。 |
 | `WINDOWS_RESERVED`         | warn   | 文件名是 Windows 保留设备名（`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`、上标 `COM¹`–`COM³`/`LPT¹`–`LPT³`、`CONIN$`/`CONOUT$`）、含 Windows 非法字符，或以 Windows 会剥掉的空格/点结尾（词干尾空格也算，如 `con .txt`）。 |
 | `BIDI_SPOOF`               | high   | 文件名含双向文本控制符（U+202A–U+202E、U+2066–U+2069，如 RTLO），能把显示的扩展名视觉调换。方向标记 U+200E/U+200F 不报——在 RTL 语言文件名里是正常用法。 |
 | `CONTROL_CHARS`            | high   | 文件名含控制字符（如 ESC）——在终端列出时可注入转义序列，解压后也是非法/怪异名字。 |

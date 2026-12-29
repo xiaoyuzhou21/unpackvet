@@ -46,7 +46,7 @@ strict` be the extraction step.
 
 Drag a ZIP/TAR/gzip/bzip2 archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, legacy-encoding filename mojibake. The app never extracts and never modifies the file (controlled extraction is CLI-only: `unpackvet extract --policy strict`).
 
-**[⬇️ Download the desktop app (v0.5.1, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.1)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
+**[⬇️ Download the desktop app (v0.5.2, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.2)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
 
 ## Install (one line / let your AI do it / manual)
 
@@ -111,6 +111,13 @@ unpackvet covers two slices of the archive workflow: the
 
 ## Status
 
+v0.5.2 — **canonical-path collisions and file/directory conflicts**
+(entries that land on the same extraction path once `./` and empty
+segments are dropped — `./a.txt` + `a.txt`, `x/./y.txt` + `x/y.txt` —
+now report `DUPLICATE_ENTRY` in `check` instead of a clean `ok` that
+`extract` then refused; new high `PATH_CONFLICT` for a directory and
+a file claiming one path `d/` + `d`, or an entry under a file
+`a` + `a/b.txt`, where extraction depends on entry order and tool).
 v0.5.1 — **Unicode normalization collisions blocked** (new high
 `NORMALIZATION_COLLISION`: NFC vs NFD spellings of the same name
 collide on macOS APFS/HFS+; `extract` refuses them except under
@@ -298,7 +305,7 @@ can waive**:
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.5.1
+- uses: xiaoyuzhou21/unpackvet@v0.5.2
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -360,7 +367,7 @@ unpackvet check examples/evil.zip --json --lang en
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -490,7 +497,8 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 | `NESTED_LIMIT`             | warn     | Nested archive over the recursion depth (3) / per-archive (64 MiB) / total (256 MiB) / count (128) limits; not checked (recursion-bomb guard). |
 | `CRC_MISMATCH`             | high     | A nested ZIP entry's CRC32 does not match its content (corrupt or tampered). In `extract`, any entry CRC mismatch aborts with cleanup. |
 | `UNSUPPORTED_ENTRY`        | warn     | Unrecognised entry type (e.g. TAR sparse file / volume label); extractors handle these inconsistently, and `extract` refuses them. |
-| `DUPLICATE_ENTRY`          | warn     | The same entry path appears more than once; later copies silently overwrite earlier ones. |
+| `DUPLICATE_ENTRY`          | warn     | The same canonical extraction path appears more than once (`./a.txt` and `a.txt`, `x/./y.txt` and `x/y.txt` are one path); later copies silently overwrite earlier ones. Repeated directory entries do not warn. |
+| `PATH_CONFLICT`            | high     | A directory and a file claim the same path (`d/` and `d`), or an entry sits under a file (`a` and `a/b.txt`): extraction depends on entry order and tool; blocks by default. Symlink ancestors report `LINK_THROUGH` only. |
 | `WINDOWS_RESERVED`         | warn     | Name is a Windows reserved device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, superscript `COM¹`–`COM³`/`LPT¹`–`LPT³`, `CONIN$`/`CONOUT$`), contains Windows-illegal characters, or ends in a space/dot Windows will strip (a trailing space on the stem counts too, e.g. `con .txt`). |
 | `BIDI_SPOOF`               | high     | Name contains bidirectional-text controls (U+202A–U+202E, U+2066–U+2069, e.g. RTLO) that can visually swap the displayed extension. Direction marks U+200E/U+200F are not flagged — they are normal in RTL-language filenames. |
 | `CONTROL_CHARS`            | high     | Name contains control characters (e.g. ESC) — terminal-escape injection when listed, and an illegal/odd name after extraction. |

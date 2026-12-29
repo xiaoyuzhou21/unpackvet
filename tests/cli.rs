@@ -739,6 +739,61 @@ fn normalization_collision_blocked() {
 }
 
 #[test]
+fn canonical_path_collisions_and_conflicts() {
+    // ./ and empty segments are not distinct files: ./a.txt and
+    // a.txt extract to the same path. check used to report ok
+    // while extract refused the same archive.
+    for names in [
+        ["./a.txt", "a.txt"],
+        ["x/./y.txt", "x/y.txt"],
+        ["a//b.txt", "a/b.txt"],
+    ] {
+        let bytes = build_zip(&[z(names[0], b"1"), z(names[1], b"2")]);
+        let (code, stdout, _) = run_unpackvet("canon.zip", &bytes, &["--json"]);
+        assert_eq!(code, 0, "{names:?} duplicate is warn-only: {stdout}");
+        assert!(
+            stdout.contains("\"code\":\"DUPLICATE_ENTRY\""),
+            "{names:?}: {stdout}"
+        );
+        assert!(!stdout.contains("CASE_COLLISION"), "{names:?}: {stdout}");
+    }
+    // Canonicalisation must not hide a real case collision.
+    let bytes = build_zip(&[z("./Readme.txt", b"a"), z("README.txt", b"b")]);
+    let (code, stdout, _) = run_unpackvet("canoncase.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"code\":\"CASE_COLLISION\""), "{stdout}");
+    // File/directory structural conflicts block (high), either order:
+    // same path as dir+file, and an entry under a file.
+    for names in [
+        ["d/", "d"],
+        ["d", "d/"],
+        ["a", "a/b.txt"],
+        ["a/b.txt", "a"],
+        ["./a", "a/b/c.txt"],
+    ] {
+        let bytes = build_zip(&[z(names[0], b"1"), z(names[1], b"2")]);
+        let (code, stdout, _) = run_unpackvet("conflict.zip", &bytes, &["--json"]);
+        assert_eq!(code, 1, "{names:?} must block: {stdout}");
+        assert!(
+            stdout.contains("\"code\":\"PATH_CONFLICT\""),
+            "{names:?}: {stdout}"
+        );
+    }
+    // Ordinary layout stays clean: explicit dir + file under it,
+    // ./-prefixed file, repeated directory entries.
+    let bytes = build_zip(&[
+        z("d/", b""),
+        z("d/a.txt", b"1"),
+        z("./e.txt", b"2"),
+        z("./d/", b""),
+    ]);
+    let (code, stdout, _) = run_unpackvet("clean.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(!stdout.contains("PATH_CONFLICT"), "{stdout}");
+    assert!(!stdout.contains("DUPLICATE_ENTRY"), "{stdout}");
+}
+
+#[test]
 fn duplicate_nested_encrypted_reserved_long() {
     let mut enc = z("secret.txt", b"x");
     enc.flags |= 0x0001; // 加密位

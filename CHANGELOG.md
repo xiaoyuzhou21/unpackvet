@@ -10,6 +10,25 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.2] — 2026-12-30
+
+### Fixed
+
+- **`check` now sees canonical-path collisions extract already
+  refused.** Collision keys are the canonical extraction path
+  (`./` and empty segments dropped), so `./a.txt` + `a.txt`,
+  `x/./y.txt` + `x/y.txt` and `a//b.txt` + `a/b.txt` report
+  `DUPLICATE_ENTRY` (warn) instead of a clean `ok`, and
+  `./Readme.txt` + `README.txt` still reports `CASE_COLLISION`.
+  Repeated directory entries no longer warn (merging dirs is
+  normal tar behaviour).
+- **New `PATH_CONFLICT` (high)**: a directory and a file claiming
+  the same path (`d/` + `d`, either order), or an entry sitting
+  under a file (`a` + `a/b.txt`) — extraction outcome depends on
+  entry order and tool, and `extract` already refused both while
+  `check` said `ok`. Symlink ancestors stay `LINK_THROUGH` only.
+  SARIF rule registered; demo page mirrors both checks.
+
 ## [0.5.1] — 2026-12-30
 
 ### Added
