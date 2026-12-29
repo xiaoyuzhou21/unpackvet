@@ -10,6 +10,68 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.1.8] — 2026-12-29
+
+### Added
+
+- Full `.tar.gz` / `.tgz` vetting: a hand-written streaming inflate
+  decompresses in memory only (never to disk, no files written),
+  each gzip member's CRC32/ISIZE/FHCRC is verified, and entries
+  get the full TAR checks. Trailing garbage or a glued-on second
+  archive (non-zero data after the TAR end-of-archive marker) is
+  refused with exit 2; the decompressed stream has a 4 GiB safety
+  cap, past which a `critical` `BOMB_RATIO` is reported (only the
+  part up to the cut-off was checked). `format` is `"tar.gz"`.
+  `.tar.gz`/`.tgz` 全量体检：手写 inflate 只在内存里流式解压
+  （不落盘、不写文件），逐成员校验 CRC32/ISIZE/FHCRC，条目按
+  TAR 全量检查；尾部垃圾/拼接第二归档拒绝（退出码 2），解压流
+  4 GiB 安全上限、超限报 critical `BOMB_RATIO`。
+- `--fail-on info|warn|high|critical` (default `high`): findings at
+  or above the level make `verdict` `block` and exit 1. The MCP
+  `check_archive` tool gains the matching optional `fail_on`
+  argument. 新增 `--fail-on` 可配置门禁阈值（默认 high），
+  MCP `check_archive` 同步可选 `fail_on` 参数。
+- JSON report gains `status`
+  (`no_structural_findings` / `structural_findings_present` /
+  `not_checked`), `coverage`
+  (`structure`/`contents`/`crc`/`nested_archives`/`sizes` — what
+  was actually checked, e.g. `declared_only` vs `measured_stream`),
+  and `fail_on`, so `ok` cannot be misread as "safe".
+  `ENCODING_LEGACY` findings gain an auditable `encoding` field
+  (`raw_hex`, `guess`, `confidence` — a heuristic score, not a
+  probability — and `alternatives`). JSON 新增
+  `status`/`coverage`/`fail_on`，`ENCODING_LEGACY` 另带
+  `encoding` 审计字段（confidence 是启发式分数、非概率）。
+
+### Changed
+
+- Single-file gzip is now verified as a whole stream with a
+  measured decompressed size, instead of trusting the trailer
+  ISIZE declaration: a forged ISIZE is now a parse error
+  (exit 2). It is still vetted at the outer layer only — inner
+  contents are not checked — and `GZIP_INNER_UNKNOWN` wording now
+  says so. A file named `.tar.gz` (or with FNAME `.tar`) whose
+  inner content is not tar is a parse error (exit 2).
+  单文件 gzip 改为整流校验 + 实测解压大小，不再拿 ISIZE 声明值
+  当大小（伪造 ISIZE 现退出码 2）；仍只体检外层、内层不查，
+  `GZIP_INNER_UNKNOWN` 措辞已更新；命名 `.tar.gz`/FNAME 为
+  `.tar` 但内层非 tar 退出码 2。
+- The human report escapes control / bidirectional-control
+  characters (shown as `\u{001B}`) instead of printing them raw
+  into the terminal; JSON still carries the raw value.
+  人类报告转义控制/双向控制字符（显示为 `\u{001B}` 形式），
+  不再原样吐进终端；JSON 仍给原值。
+
+### Notes
+
+- Still unsupported, reported as `UNSUPPORTED_FORMAT` with exit 2,
+  never silently passed: RAR, 7z, and bzip2/xz/zstd-compressed
+  TAR. ZIP checking still reads only central-directory declared
+  values and does not verify CRCs. The demo page is still a
+  simplified ZIP-only subset. ok ≠ safe. 46 tests total.
+  RAR/7z、bzip2/xz/zstd 压缩 TAR 仍不支持（退出码 2）；ZIP 仍只
+  查中央目录声明值、不验 CRC；演示页仍是简化版只查 ZIP。
+
 ## [0.1.7] — 2026-12-28
 
 ### Added

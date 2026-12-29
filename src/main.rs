@@ -1,6 +1,6 @@
 //! unpackvet — 解压前体检（Archive preflight）
 //!
-//! 只读检查 ZIP / TAR 压缩包，在解压之前发现路径穿越、链接、
+//! 只读检查 ZIP / TAR / tar.gz 压缩包，在解压之前发现路径穿越、链接、
 //! 解压炸弹、文件名乱码等问题。永不解压、永不写文件。
 //!
 //! Interface language: explicit `--lang zh|en` wins (any position);
@@ -9,8 +9,11 @@
 //! English). Help, the human report and errors follow the language;
 //! JSON field names stay English (values follow the language).
 //!
-//! clean-room 自研实现，仅依据 ZIP (APPNOTE) 与 ustar 格式的公开结构描述。
+//! clean-room 自研实现，仅依据 ZIP (APPNOTE)、ustar、gzip (RFC 1952)
+//! 与 DEFLATE (RFC 1951) 格式的公开结构描述。tar.gz 流式解压只在内存里
+//! 过一遍喂给 tar 解析器（不落盘、不写文件），CRC/ISIZE 逐成员校验。
 
+mod inflate;
 mod json;
 mod mcp;
 
@@ -112,6 +115,15 @@ impl Severity {
     }
     /// Human-report label (vet-family terms: 警告/高/严重); the JSON
     /// `severity` value (`as_str`) stays English and stable.
+    fn parse(v: &str) -> Option<Severity> {
+        match v.to_ascii_lowercase().as_str() {
+            "info" => Some(Severity::Info),
+            "warn" => Some(Severity::Warn),
+            "high" => Some(Severity::High),
+            "critical" => Some(Severity::Critical),
+            _ => None,
+        }
+    }
     fn label(self, lang: Lang) -> &'static str {
         match (self, lang) {
             (Severity::Info, Lang::Zh) => "提示",
@@ -123,6 +135,16 @@ impl Severity {
     }
 }
 
+/// Auditable encoding guess for ENCODING_LEGACY findings: the raw
+/// name bytes, the guessed encoding, a heuristic confidence in
+/// [0,1] (score-margin based, not a probability), and alternatives.
+struct EncodingAudit {
+    raw_hex: String,
+    guess: Option<&'static str>,
+    confidence: f64,
+    alternatives: Vec<&'static str>,
+}
+
 struct Finding {
     severity: Severity,
     code: &'static str,
@@ -130,6 +152,7 @@ struct Finding {
     message: String,
     suggestion: String,
     preview: Option<String>,
+    encoding: Option<EncodingAudit>,
 }
 
 impl Finding {
@@ -147,6 +170,7 @@ impl Finding {
             message: message.into(),
             suggestion: suggestion.into(),
             preview: None,
+            encoding: None,
         }
     }
 }
@@ -172,32 +196,99 @@ struct Entry {
     uncompressed: u64,
 }
 
+/// What was actually checked, so `ok` cannot be misread as "safe
+/// to extract". Values: checked | not_checked | outer_only |
+/// declared_only | not_applicable | none.
+#[derive(Clone, Copy)]
+struct Coverage {
+    structure: &'static str,
+    contents: &'static str,
+    crc: &'static str,
+    nested_archives: &'static str,
+    sizes: &'static str,
+}
+
+fn coverage_for(format: &str) -> Coverage {
+    match format {
+        "zip" => Coverage {
+            structure: "checked",
+            contents: "not_checked",
+            crc: "not_checked",
+            nested_archives: "not_checked",
+            sizes: "declared_only",
+        },
+        "tar" => Coverage {
+            structure: "checked",
+            contents: "not_checked",
+            crc: "not_applicable",
+            nested_archives: "not_checked",
+            sizes: "declared_only",
+        },
+        "tar.gz" => Coverage {
+            structure: "checked",
+            contents: "not_checked",
+            crc: "checked",
+            nested_archives: "not_checked",
+            sizes: "measured_stream",
+        },
+        "gzip" => Coverage {
+            // Whole stream decompressed in memory to tell tar from
+            // non-tar and to verify CRC/ISIZE; inner contents are
+            // still not inspected.
+            structure: "outer_only",
+            contents: "not_checked",
+            crc: "checked",
+            nested_archives: "not_checked",
+            sizes: "measured_stream",
+        },
+        _ => Coverage {
+            structure: "none",
+            contents: "not_checked",
+            crc: "not_checked",
+            nested_archives: "not_checked",
+            sizes: "none",
+        },
+    }
+}
+
 pub(crate) struct Report {
     file: String,
-    format: &'static str, // zip | tar | unsupported | unknown
+    format: &'static str, // zip | tar | tar.gz | gzip | unsupported | unknown
     entries: u64,
     total_uncompressed: u64,
     total_compressed: u64,
     findings: Vec<Finding>,
     /// 不支持的格式：有 finding，但退出码按解析错误走 2。
     exit_override: Option<u8>,
+    coverage: Coverage,
+    /// Severity at/above which the gate fails (exit 1). Default
+    /// high; --fail-on / MCP fail_on may move it.
+    fail_on: Severity,
 }
 
 impl Report {
     fn verdict(&self) -> &'static str {
-        if self.findings.iter().any(|f| f.severity >= Severity::High) {
+        if self.findings.iter().any(|f| f.severity >= self.fail_on) {
             "block"
-        } else if self.findings.iter().any(|f| f.severity == Severity::Warn) {
+        } else if self.findings.iter().any(|f| f.severity >= Severity::Warn) {
             "warn"
         } else {
             "ok"
+        }
+    }
+    /// Explicit status that cannot be misread as "safe".
+    fn status(&self) -> &'static str {
+        if self.findings.is_empty() {
+            "no_structural_findings"
+        } else {
+            "structural_findings_present"
         }
     }
     pub(crate) fn exit_code(&self) -> u8 {
         if let Some(c) = self.exit_override {
             return c;
         }
-        if self.findings.iter().any(|f| f.severity >= Severity::High) {
+        if self.findings.iter().any(|f| f.severity >= self.fail_on) {
             1
         } else {
             0
@@ -213,7 +304,7 @@ const HELP_ZH: &str = "\
 unpackvet — 解压前体检（Archive preflight）
 
 用法:
-  unpackvet check <文件> [--json] [--max-ratio N] [--lang zh|en]
+  unpackvet check <文件> [--json] [--max-ratio N] [--fail-on 级别] [--lang zh|en]
   unpackvet mcp [--lang zh|en]   MCP 服务器（stdio，只读工具 check_archive）
   unpackvet --help [--lang zh|en]
   unpackvet --version
@@ -224,7 +315,9 @@ unpackvet — 解压前体检（Archive preflight）
   为中文，否则英文）。JSON 字段名始终为英文，值随语言。
 
 说明:
-  在解压之前只读检查 ZIP / TAR / 单文件 gzip，永不解压、永不写文件。
+  在解压之前只读检查 ZIP / TAR / .tar.gz / 单文件 gzip，永不解压落盘、永不写文件。
+  .tar.gz 流式解压只在内存里过一遍（不落盘），逐成员校验 CRC/ISIZE 后
+  按 TAR 全量体检条目；单文件 gzip 同样整流校验后只体检外层。
   检查项: 路径穿越、绝对路径、符号/硬链接、链接写穿、设备/FIFO 等
   特殊文件、setuid/setgid、解压炸弹比例、嵌套包、
   双扩展名伪装、双向文本伪装、控制字符、大小写冲突、
@@ -233,6 +326,7 @@ unpackvet — 解压前体检（Archive preflight）
 选项:
   --json          输出 JSON（给脚本/agent 用）
   --max-ratio N   解压膨胀比上限，超过视为疑似解压炸弹（默认 100）
+  --fail-on 级别  达到该级别即未通过/退出码 1：info|warn|high|critical（默认 high）
   --lang zh|en    界面语言（默认跟随 locale）
 
 严重程度: 严重 critical > 高 high > 警告 warn > 提示 info。
@@ -243,15 +337,15 @@ unpackvet — 解压前体检（Archive preflight）
   1  未通过：有高/严重项，建议不要解压
   2  用法错误、文件无法解析或格式不支持
 
-支持: ZIP、未压缩 TAR、单文件 gzip（只读头尾体检，不解压）。
-不支持: RAR、7z、.tar.gz 等压缩 tar（会明确报 UNSUPPORTED_FORMAT，不假装支持）
+支持: ZIP、未压缩 TAR、.tar.gz/.tgz（内存流式解压体检，不落盘）、单文件 gzip。
+不支持: RAR、7z、bzip2/xz/zstd 压缩 tar（会明确报 UNSUPPORTED_FORMAT，不假装支持）
 ";
 
 const HELP_EN: &str = "\
 unpackvet — vet an archive before you extract it (archive preflight)
 
 USAGE:
-  unpackvet check <file> [--json] [--max-ratio N] [--lang zh|en]
+  unpackvet check <file> [--json] [--max-ratio N] [--fail-on LEVEL] [--lang zh|en]
   unpackvet mcp [--lang zh|en]   MCP server over stdio (read-only tool: check_archive)
   unpackvet --help [--lang zh|en]
   unpackvet --version
@@ -263,8 +357,11 @@ LANGUAGE:
   JSON field names always stay English; values follow the language.
 
 ABOUT:
-  Read-only check of ZIP / TAR / single-file gzip before extraction. Never
-  extracts, never writes files. Checks: path traversal, absolute
+  Read-only check of ZIP / TAR / .tar.gz / single-file gzip before
+  extraction. Never extracts to disk, never writes files. A .tar.gz is
+  stream-decompressed in memory only (CRC/ISIZE verified per member)
+  and its entries are vetted as TAR; a single-file gzip is likewise
+  fully stream-verified, then only its outer layer is vetted. Checks: path traversal, absolute
   paths, symlinks/hardlinks, write-through-link entries, device/FIFO
   special files, setuid/setgid bits, decompression-bomb ratios, nested
   archives, double-extension disguises, bidirectional-text spoofing,
@@ -277,6 +374,8 @@ OPTIONS:
   --json          Emit JSON (for scripts/agents)
   --max-ratio N   Decompression-ratio ceiling; above it an entry or
                   archive looks like a decompression bomb (default 100)
+  --fail-on LEVEL Fail (exit 1) at or above this severity:
+                  info|warn|high|critical (default high)
   --lang zh|en    Interface language (default: follow the locale)
 
 SEVERITY: critical > high > warn > info.
@@ -287,16 +386,17 @@ EXIT CODES:
   1  Blocked: high/critical findings present; do not extract
   2  Usage error, unparseable file, or unsupported format
 
-Supported: ZIP, uncompressed TAR, single-file gzip (header/trailer
-check only, never decompressed). Not supported: RAR, 7z, compressed
-tar such as .tar.gz (reported explicitly as UNSUPPORTED_FORMAT,
-never pretended checked).
+Supported: ZIP, uncompressed TAR, .tar.gz/.tgz (in-memory streaming
+check, never written to disk), single-file gzip. Not supported: RAR,
+7z, bzip2/xz/zstd-compressed tar (reported explicitly as
+UNSUPPORTED_FORMAT, never pretended checked).
 ";
 
 struct Opts {
     file: String,
     json: bool,
     max_ratio: f64,
+    fail_on: Severity,
     lang: Lang,
 }
 
@@ -392,6 +492,7 @@ fn parse_cli(args: &[String]) -> Cli {
     let mut file: Option<String> = None;
     let mut json = false;
     let mut max_ratio = DEFAULT_MAX_RATIO;
+    let mut fail_on = Severity::High;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -440,6 +541,37 @@ fn parse_cli(args: &[String]) -> Cli {
                     }
                 }
             }
+            "--fail-on" => {
+                i += 1;
+                match args.get(i).and_then(|v| Severity::parse(v)) {
+                    Some(v) => fail_on = v,
+                    None => {
+                        return Cli::Error(
+                            pick(
+                                lang,
+                                "--fail-on 只接受 info|warn|high|critical",
+                                "--fail-on expects info|warn|high|critical",
+                            )
+                            .into(),
+                            lang,
+                        )
+                    }
+                }
+            }
+            s if s.starts_with("--fail-on=") => match Severity::parse(&s["--fail-on=".len()..]) {
+                Some(v) => fail_on = v,
+                None => {
+                    return Cli::Error(
+                        pick(
+                            lang,
+                            "--fail-on 只接受 info|warn|high|critical",
+                            "--fail-on expects info|warn|high|critical",
+                        )
+                        .into(),
+                        lang,
+                    )
+                }
+            },
             s if s.starts_with('-') && s.len() > 1 => {
                 return Cli::Error(
                     if lang.is_zh() {
@@ -467,6 +599,7 @@ fn parse_cli(args: &[String]) -> Cli {
             file,
             json,
             max_ratio,
+            fail_on,
             lang,
         }),
         None => Cli::Error(
@@ -503,7 +636,8 @@ fn main() -> ExitCode {
 
 fn run(opts: &Opts) -> u8 {
     match check_path(&opts.file, opts.max_ratio, opts.lang) {
-        Ok(report) => {
+        Ok(mut report) => {
+            report.fail_on = opts.fail_on;
             if opts.json {
                 println!("{}", report_json(&report));
             } else {
@@ -573,9 +707,15 @@ pub(crate) fn error_report_json(file: &str, msg: &str) -> String {
         total_compressed: 0,
         findings: Vec::new(),
         exit_override: Some(2),
+        coverage: coverage_for("unknown"),
+        fail_on: Severity::High,
     };
     let mut s = report_json(&report);
     s = s.replace("\"verdict\":\"ok\"", "\"verdict\":\"block\"");
+    s = s.replace(
+        "\"status\":\"no_structural_findings\"",
+        "\"status\":\"not_checked\"",
+    );
     s.pop();
     s.push_str(&format!(",\"error\":{}}}", json_str(msg)));
     s
@@ -591,8 +731,8 @@ fn parse_error(opts: &Opts, msg: &str) -> u8 {
             "{}",
             pick(
                 opts.lang,
-                "（unpackvet 只支持 ZIP 和未压缩的 TAR；RAR/7z/.tar.gz 会明确报不支持）",
-                "(unpackvet supports ZIP and uncompressed TAR only; RAR/7z/.tar.gz are reported as unsupported)"
+                "（unpackvet 支持 ZIP、TAR、.tar.gz 与单文件 gzip；RAR/7z 等会明确报不支持）",
+                "(unpackvet supports ZIP, TAR, .tar.gz and single-file gzip; RAR/7z etc. are reported as unsupported)"
             )
         );
     }
@@ -604,42 +744,8 @@ fn parse_error(opts: &Opts, msg: &str) -> u8 {
 // ---------------------------------------------------------------------------
 
 fn inspect(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<Report, String> {
-    // 单文件 gzip 可只读头尾体检（不解压）；.tar.gz 里面是 tar
-    // 条目清单、头尾看不到，仍诚实报不支持（见 parse_gzip）。
     if data.starts_with(&[0x1f, 0x8b]) {
-        if let Some(report) = gzip_tar_unsupported(file, data, lang) {
-            return Ok(report);
-        }
-        let (entry, inner_known) = parse_gzip(file, data, lang)?;
-        let mut report = build_report(
-            file,
-            "gzip",
-            vec![entry],
-            Some(data.len() as u64),
-            max_ratio,
-            lang,
-        );
-        if !inner_known {
-            report.findings.push(Finding::new(
-                Severity::Warn,
-                "GZIP_INNER_UNKNOWN",
-                "",
-                pick(
-                    lang,
-                    "这是单文件 gzip，只体检了外层（原文件名与声明的解压大小）；里面到底是什么类型看不出来，如果里面其实是 tar，tar 里的条目这次没检查到",
-                    "this is a single-file gzip and only the outer layer was checked (original name and declared uncompressed size); the inner type is unknown — if it is really a tar, its entries were not checked",
-                ),
-                pick(
-                    lang,
-                    "解压出内层文件后，对它再跑一次 unpackvet check 再打开/再解压",
-                    "after decompressing the inner file, run unpackvet check on it before opening or extracting it further",
-                ),
-            ));
-            report
-                .findings
-                .sort_by_key(|f| std::cmp::Reverse(f.severity));
-        }
-        return Ok(report);
+        return inspect_gzip(file, data, max_ratio, lang);
     }
     if let Some((kind_zh, kind_en)) = unsupported_kind(data, file) {
         return Ok(Report {
@@ -666,7 +772,9 @@ fn inspect(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<Report
                 ),
             )],
             exit_override: Some(2),
-        });
+            coverage: coverage_for("unsupported"),
+            fail_on: Severity::High,
+            });
     }
     if is_zip(data) {
         let entries = parse_zip(data, lang)?;
@@ -724,13 +832,16 @@ fn unsupported_kind(data: &[u8], file: &str) -> Option<(&'static str, &'static s
         (
             ".tar.gz",
             (
-                "gzip 压缩的 tar（.tar.gz）",
-                "a gzip-compressed tar (.tar.gz)",
+                "名为 .tar.gz 但内容不是 gzip 的文件",
+                "a file named .tar.gz whose content is not gzip",
             ),
         ),
         (
             ".tgz",
-            ("gzip 压缩的 tar（.tgz）", "a gzip-compressed tar (.tgz)"),
+            (
+                "名为 .tgz 但内容不是 gzip 的文件",
+                "a file named .tgz whose content is not gzip",
+            ),
         ),
         (
             ".tar.bz2",
@@ -836,49 +947,222 @@ fn gzip_fname(data: &[u8], lang: Lang) -> Result<Option<String>, String> {
     Ok(fname.filter(|n| !n.is_empty()))
 }
 
-/// .tar.gz / .tgz（或 FNAME 以 .tar 结尾）：内层 tar 条目在压缩
-/// 数据里、只读头尾看不到，诚实报不支持，绝不假装体检过。
-fn gzip_tar_unsupported(file: &str, data: &[u8], lang: Lang) -> Option<Report> {
+/// gzip 入口：流式解压（手写 inflate，不落盘、输出有上限、CRC/ISIZE
+/// 校验）喂给 tar 流式解析器。内层是 tar -> 按 tar.gz 全量体检条目；
+/// 内层不是 tar -> 回到单文件 gzip 外层体检（只报头尾声明值，并
+/// 明说内层未检查）。文件名/FNAME 明确是 .tar.gz 却解不出 tar 时
+/// 报错退出 2，不降级假装单文件。
+fn inspect_gzip(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<Report, String> {
+    // Decompressed cap: streaming skips bodies, so this bounds CPU,
+    // not memory. 4 GiB of tar stream is far beyond a preflight gate;
+    // hitting it with a small input is itself bomb evidence.
+    const MAX_DECOMPRESSED: u64 = 4 * 1024 * 1024 * 1024;
     let lower = file.to_ascii_lowercase();
-    let by_name = [".tar.gz", ".tgz", ".taz"]
+    let named_tar = [".tar.gz", ".tgz", ".taz"]
         .iter()
         .any(|e| lower.ends_with(e));
-    let by_fname = gzip_fname(data, lang)
+    let fname_tar = gzip_fname(data, lang)
         .ok()
         .flatten()
         .map(|n| n.to_ascii_lowercase().ends_with(".tar"))
         .unwrap_or(false);
-    if !by_name && !by_fname {
-        return None;
+
+    let mut parser = TarParser::new(lang);
+    // Never stop early just because the content is not a tar: the
+    // whole stream (every member's CRC/ISIZE, trailing bytes) must
+    // be verified before a single-file gzip may pass, otherwise a
+    // corrupt tail or a smuggled later member would false-ok.
+    // Stopping is only safe once the parser has an error, because
+    // that path already blocks with exit 2.
+    let result = inflate::gunzip(data, MAX_DECOMPRESSED, |chunk| {
+        parser.feed(chunk);
+        if parser.error.is_some() {
+            inflate::Flow::Stop
+        } else {
+            inflate::Flow::Continue
+        }
+    });
+    match result {
+        Ok(stats) => {
+            if stats.stopped_early && parser.error.is_none() {
+                // Defensive: an unverified tail must never pass.
+                return Err(pick(
+                    lang,
+                    "gzip 流未完整校验（提前停止），拒绝按已体检处理",
+                    "the gzip stream was not fully verified (stopped early); refusing to treat it as checked",
+                )
+                .into());
+            }
+            let _ = stats.members;
+            if parser.not_tar
+                || (parser.entries.is_empty() && parser.zero_blocks == 0 && !parser.saw_any)
+            {
+                if named_tar || fname_tar {
+                    return Err(pick(
+                        lang,
+                        "文件名说是 .tar.gz，但解压后内层不是 tar，文件可能已损坏或被改名",
+                        "the name says .tar.gz but the decompressed content is not a tar; the file may be corrupt or renamed",
+                    )
+                    .into());
+                }
+                // Single-file gzip: outer-layer check only. The
+                // stream was fully decompressed in memory (CRC/ISIZE
+                // verified for every member) solely to tell tar from
+                // non-tar and to measure the real size; the inner
+                // contents themselves are not inspected.
+                let (mut entry, inner_known) = parse_gzip(file, data, lang)?;
+                entry.uncompressed = stats.decompressed;
+                let mut report = build_report(
+                    file,
+                    "gzip",
+                    vec![entry],
+                    Some(data.len() as u64),
+                    max_ratio,
+                    lang,
+                );
+                if !inner_known {
+                    report.findings.push(Finding::new(
+                        Severity::Warn,
+                        "GZIP_INNER_UNKNOWN",
+                        "",
+                        pick(
+                            lang,
+                            "这是单文件 gzip：整条流已校验 CRC/ISIZE 并量出真实解压大小，但只体检了外层（原文件名与大小）；里面到底是什么类型看不出来，内层内容这次没检查到",
+                            "this is a single-file gzip: the whole stream was CRC/ISIZE-verified and its real decompressed size measured, but only the outer layer (original name and size) was checked; the inner type is unknown and its contents were not checked",
+                        ),
+                        pick(
+                            lang,
+                            "解压出内层文件后，对它再跑一次 unpackvet check 再打开/再解压",
+                            "after decompressing the inner file, run unpackvet check on it before opening or extracting it further",
+                        ),
+                    ));
+                    report
+                        .findings
+                        .sort_by_key(|f| std::cmp::Reverse(f.severity));
+                }
+                return Ok(report);
+            }
+            if let Some(e) = parser.error.clone() {
+                return Err(e);
+            }
+            let entries = parser.finish()?;
+            let mut report = build_report(
+                file,
+                "tar.gz",
+                entries,
+                Some(data.len() as u64),
+                max_ratio,
+                lang,
+            );
+            // Whole-archive ratio from the measured stream (headers
+            // and padding included), not just summed entry sizes.
+            if stats.decompressed >= 10 * 1024 * 1024
+                && (stats.decompressed as f64 / data.len() as f64) > max_ratio
+                && !report.findings.iter().any(|f| f.code == "BOMB_RATIO")
+            {
+                report.findings.push(Finding::new(
+                    Severity::High,
+                    "BOMB_RATIO",
+                    "",
+                    if lang.is_zh() {
+                        format!(
+                            "整个包解压后膨胀约 {:.0} 倍（{} → {}），像解压炸弹",
+                            stats.decompressed as f64 / data.len() as f64,
+                            human_size(data.len() as u64),
+                            human_size(stats.decompressed)
+                        )
+                    } else {
+                        format!(
+                            "the whole archive expands about {:.0}x on extraction ({} -> {}), like a decompression bomb",
+                            stats.decompressed as f64 / data.len() as f64,
+                            human_size(data.len() as u64),
+                            human_size(stats.decompressed)
+                        )
+                    },
+                    pick(
+                        lang,
+                        "不要解压；确认来源和磁盘空间都万无一失再说",
+                        "do not extract; only reconsider once the source and free disk space are beyond doubt",
+                    ),
+                ));
+                report
+                    .findings
+                    .sort_by_key(|f| std::cmp::Reverse(f.severity));
+            }
+            Ok(report)
+        }
+        Err(msg) => {
+            if msg.contains("safety cap") {
+                // Decompressed past the cap: report what was seen so
+                // far plus a critical bomb finding instead of OOMing
+                // or silently passing. A non-tar single-file gzip
+                // past the cap is bomb evidence too, not a parse
+                // error to shrug at.
+                let (format, entries) = if parser.not_tar {
+                    let (mut entry, _) = parse_gzip(file, data, lang)?;
+                    entry.uncompressed = MAX_DECOMPRESSED;
+                    ("gzip", vec![entry])
+                } else {
+                    ("tar.gz", std::mem::take(&mut parser.entries))
+                };
+                let mut report = build_report(
+                    file,
+                    format,
+                    entries,
+                    Some(data.len() as u64),
+                    max_ratio,
+                    lang,
+                );
+                report.findings.push(Finding::new(
+                    Severity::Critical,
+                    "BOMB_RATIO",
+                    "",
+                    if lang.is_zh() {
+                        format!(
+                            "解压流超过 {} 安全上限仍未结束（压缩后仅 {}），像解压炸弹；只检查到截断处，未检查部分不等于没问题",
+                            human_size(MAX_DECOMPRESSED),
+                            human_size(data.len() as u64)
+                        )
+                    } else {
+                        format!(
+                            "the decompressed stream passed the {} safety cap without ending (compressed size only {}), like a decompression bomb; only the part up to the cut-off was checked — the rest is not cleared",
+                            human_size(MAX_DECOMPRESSED),
+                            human_size(data.len() as u64)
+                        )
+                    },
+                    pick(
+                        lang,
+                        "不要解压；确认来源和磁盘空间都万无一失再说",
+                        "do not extract; only reconsider once the source and free disk space are beyond doubt",
+                    ),
+                ));
+                report
+                    .findings
+                    .sort_by_key(|f| std::cmp::Reverse(f.severity));
+                return Ok(report);
+            }
+            if parser.not_tar && !named_tar && !fname_tar {
+                // Not a tar and the deflate stream itself is broken
+                // later: still an outer-layer gzip report would hide
+                // corruption, so surface the parse error.
+                return Err(if lang.is_zh() {
+                    format!("gzip 解压流损坏：{msg}")
+                } else {
+                    format!("gzip stream is corrupt: {msg}")
+                });
+            }
+            Err(if lang.is_zh() {
+                format!("gzip/tar.gz 解析失败：{msg}")
+            } else {
+                format!("gzip/tar.gz parse failed: {msg}")
+            })
+        }
     }
-    Some(Report {
-        file: file.to_string(),
-        format: "unsupported",
-        entries: 0,
-        total_uncompressed: 0,
-        total_compressed: data.len() as u64,
-        findings: vec![Finding::new(
-            Severity::High,
-            "UNSUPPORTED_FORMAT",
-            "",
-            pick(
-                lang,
-                "这是 gzip 压缩的 tar（.tar.gz），tar 里的条目清单在压缩数据里，unpackvet 不解压就看不到，没法在解压前替你体检",
-                "this is a gzip-compressed tar (.tar.gz); its entry list lives inside the compressed data, which unpackvet cannot see without decompressing, so it cannot vet it before extraction",
-            ),
-            pick(
-                lang,
-                "换一个能体检的工具先看一眼里面的文件清单，或者让发送方改发 ZIP",
-                "use a tool that can list its contents first, or ask the sender for a ZIP instead",
-            ),
-        )],
-        exit_override: Some(2),
-    })
 }
 
-/// 单文件 gzip 体检：条目名取 FNAME（没有则取文件名的去 .gz 部分），
-/// 解压大小取尾部 ISIZE 声明值（模 2^32，多成员 gzip 只反映最后
-/// 一个成员——与 ZIP 中央目录一样是「声明值」体检，见 README 限制）。
+/// 单文件 gzip 外层条目：条目名取 FNAME（没有则取文件名的去 .gz
+/// 部分）。解压大小由调用方用整流实测值覆盖（ISIZE 声明值只作
+/// inflate 校验用，不再当大小来源——伪造 ISIZE 会在校验时报错）。
 /// 返回 (条目, 内层类型是否可知)。
 fn parse_gzip(file: &str, data: &[u8], lang: Lang) -> Result<(Entry, bool), String> {
     let fname = gzip_fname(data, lang)?;
@@ -1152,7 +1436,7 @@ fn parse_zip(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
         let _ = local_offset; // 只读体检不读本地数据区
 
         let utf8_flag = flags & 0x0800 != 0;
-        let (name, _, _) = decode_zip_name(&raw_name, utf8_flag);
+        let (name, _, _, _) = decode_zip_name(&raw_name, utf8_flag);
         let unix_mode = ext_attrs >> 16;
         let is_symlink = unix_mode & 0o170000 == 0o120000;
         let special_file = match unix_mode & 0o170000 {
@@ -1215,25 +1499,51 @@ fn parse_zip64_eocd(data: &[u8], eocd: usize, lang: Lang) -> Result<(u64, u64, u
     Ok((entries, cd_size, cd_offset))
 }
 
-/// 解码 ZIP 文件名。返回 (展示名, 是否疑似 legacy 编码, 推测编码名)。
-/// 无 UTF-8 flag 且含非 ASCII：先看是不是其实是 UTF-8，否则在
-/// GBK / Big5 / Shift_JIS / EUC-KR 里启发式推断（见 legacy_score）。
-/// 推断只是预览：纯汉字名在几种编码间可能长得一样，猜错时
-/// preview 会是错的解码，finding 里会明说「推测」。
-fn decode_zip_name(raw: &[u8], utf8_flag: bool) -> (String, bool, Option<&'static str>) {
+/// 解码 ZIP 文件名。返回 (展示名, 是否疑似 legacy 编码, 推测编码名,
+/// 可审计细节)。无 UTF-8 flag 且含非 ASCII：先看是不是其实是 UTF-8，
+/// 否则在 GBK / Big5 / Shift_JIS / EUC-KR 里启发式推断（见
+/// legacy_score）。推断只是预览：纯汉字名在几种编码间可能长得一样，
+/// 猜错时 preview 会是错的解码，finding 里会明说「推测」，且带原始
+/// 字节 hex / 置信度 / 备选编码供审计。置信度由最佳与次佳分数差
+/// 映射（启发式，不是概率）。
+fn decode_zip_name(
+    raw: &[u8],
+    utf8_flag: bool,
+) -> (String, bool, Option<&'static str>, Option<EncodingAudit>) {
+    let raw_hex: String = raw.iter().map(|b| format!("{b:02X}")).collect();
     if raw.iter().all(|b| b.is_ascii()) {
-        return (String::from_utf8_lossy(raw).into_owned(), false, None);
+        return (String::from_utf8_lossy(raw).into_owned(), false, None, None);
     }
     if utf8_flag {
         return match std::str::from_utf8(raw) {
-            Ok(s) => (s.to_string(), false, None),
+            Ok(s) => (s.to_string(), false, None, None),
             // 标了 UTF-8 却不是合法 UTF-8：编码名未知，单独措辞。
-            Err(_) => (String::from_utf8_lossy(raw).into_owned(), true, None),
+            Err(_) => (
+                String::from_utf8_lossy(raw).into_owned(),
+                true,
+                None,
+                Some(EncodingAudit {
+                    raw_hex,
+                    guess: None,
+                    confidence: 0.0,
+                    alternatives: vec!["GBK", "Big5", "Shift_JIS", "EUC-KR"],
+                }),
+            ),
         };
     }
     if let Ok(s) = std::str::from_utf8(raw) {
         // 没打 UTF-8 flag 但字节本身是合法 UTF-8：多半是现代工具漏打 flag。
-        return (s.to_string(), true, Some("UTF-8"));
+        return (
+            s.to_string(),
+            true,
+            Some("UTF-8"),
+            Some(EncodingAudit {
+                raw_hex,
+                guess: Some("UTF-8"),
+                confidence: 0.9,
+                alternatives: Vec::new(),
+            }),
+        );
     }
     // 平局时靠前者胜：GBK 是既有行为与主要用户群，保持优先。
     let candidates: [(&'static str, &'static encoding_rs::Encoding); 4] = [
@@ -1242,16 +1552,37 @@ fn decode_zip_name(raw: &[u8], utf8_flag: bool) -> (String, bool, Option<&'stati
         ("Shift_JIS", encoding_rs::SHIFT_JIS),
         ("EUC-KR", encoding_rs::EUC_KR),
     ];
-    let mut best: Option<(&'static str, String, i32)> = None;
-    for (label, enc) in candidates {
-        let (decoded, _, had_errors) = enc.decode(raw);
-        let score = legacy_score(label, &decoded, had_errors, raw);
-        if best.as_ref().map_or(true, |(_, _, b)| score > *b) {
-            best = Some((label, decoded.into_owned(), score));
-        }
-    }
-    let (label, decoded, _) = best.expect("候选编码非空");
-    (decoded, true, Some(label))
+    let mut scored: Vec<(&'static str, String, i32)> = candidates
+        .iter()
+        .map(|(label, enc)| {
+            let (decoded, _, had_errors) = enc.decode(raw);
+            let score = legacy_score(label, &decoded, had_errors, raw);
+            (*label, decoded.into_owned(), score)
+        })
+        .collect();
+    // Stable sort keeps GBK priority on ties.
+    scored.sort_by_key(|a| std::cmp::Reverse(a.2));
+    let (label, decoded, best) = scored[0].clone();
+    let second = scored[1].2;
+    let margin = (best - second).max(0) as f64;
+    // Margin 0 -> 0.50 (coin flip), grows toward ~0.95. Heuristic.
+    let confidence = (0.5 + 0.45 * (1.0 - (-margin / 12.0).exp())).min(0.95);
+    let alternatives: Vec<&'static str> = scored[1..]
+        .iter()
+        .filter(|(_, _, sc)| best - sc <= 12)
+        .map(|(l, _, _)| *l)
+        .collect();
+    (
+        decoded,
+        true,
+        Some(label),
+        Some(EncodingAudit {
+            raw_hex,
+            guess: Some(label),
+            confidence,
+            alternatives,
+        }),
+    )
 }
 
 /// legacy 编码推断打分。交叉解码常常「不报错但解错」：GBK 字节按
@@ -1420,50 +1751,165 @@ fn parse_pax(data: &[u8]) -> HashMap<String, String> {
     map
 }
 
-fn parse_tar(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut pos = 0usize;
-    let mut pending_pax: HashMap<String, String> = HashMap::new();
-    let mut pending_long_name: Option<String> = None;
-    let mut pending_long_link: Option<String> = None;
-    let mut zero_blocks = 0;
+/// Streaming tar parser: feed decompressed chunks (tar.gz) or one
+/// whole slice (plain tar). Only headers and small pax/longname
+/// bodies are retained; file bodies are counted and skipped, never
+/// stored or written to disk.
+struct TarParser {
+    lang: Lang,
+    entries: Vec<Entry>,
+    pending_pax: HashMap<String, String>,
+    pending_long_name: Option<String>,
+    pending_long_link: Option<String>,
+    zero_blocks: u32,
+    finished: bool,
+    /// First block seen was not a tar header at all (tar.gz probe).
+    not_tar: bool,
+    saw_any: bool,
+    state: TarState,
+    error: Option<String>,
+}
 
-    while pos + 512 <= data.len() {
-        let block = &data[pos..pos + 512];
-        if block.iter().all(|&b| b == 0) {
-            zero_blocks += 1;
-            pos += 512;
-            if zero_blocks >= 2 {
-                break;
+enum TarState {
+    Header(Vec<u8>),
+    Body {
+        remaining: u64,           // padded body bytes still to consume
+        capture: Option<Vec<u8>>, // pax/longname body (size-capped)
+        capture_len: usize,
+        header: Box<TarHeader>,
+    },
+    Done,
+}
+
+struct TarHeader {
+    name: String,
+    size: u64,
+    mode: u64,
+    typeflag: u8,
+    link_target: Option<String>,
+}
+
+impl TarParser {
+    fn new(lang: Lang) -> Self {
+        TarParser {
+            lang,
+            entries: Vec::new(),
+            pending_pax: HashMap::new(),
+            pending_long_name: None,
+            pending_long_link: None,
+            zero_blocks: 0,
+            finished: false,
+            not_tar: false,
+            saw_any: false,
+            state: TarState::Header(Vec::with_capacity(512)),
+            error: None,
+        }
+    }
+
+    fn feed(&mut self, mut data: &[u8]) {
+        while !data.is_empty() && self.error.is_none() && !self.not_tar {
+            match &mut self.state {
+                TarState::Done => {
+                    // Zero padding after the EOF blocks is normal
+                    // (block-size rounding); any non-zero byte is a
+                    // second archive or garbage glued after the end
+                    // and must not be silently ignored.
+                    if data.iter().any(|&b| b != 0) {
+                        self.error = Some(
+                            pick(
+                                self.lang,
+                                "TAR 结束标记之后还有非零数据（疑似拼接的第二个归档或尾部垃圾），拒绝按已体检通过处理",
+                                "non-zero data after the TAR end-of-archive marker (a glued-on second archive or trailing garbage); refusing to treat this as checked",
+                            )
+                            .into(),
+                        );
+                    }
+                    return;
+                }
+                TarState::Header(buf) => {
+                    let take = (512 - buf.len()).min(data.len());
+                    buf.extend_from_slice(&data[..take]);
+                    data = &data[take..];
+                    if buf.len() == 512 {
+                        let block = std::mem::replace(buf, Vec::with_capacity(512));
+                        self.on_header(&block);
+                    }
+                }
+                TarState::Body {
+                    remaining,
+                    capture,
+                    capture_len,
+                    ..
+                } => {
+                    let take = (*remaining).min(data.len() as u64) as usize;
+                    if let Some(cap) = capture {
+                        let want = (*capture_len).saturating_sub(cap.len()).min(take);
+                        cap.extend_from_slice(&data[..want]);
+                    }
+                    *remaining -= take as u64;
+                    data = &data[take..];
+                    if *remaining == 0 {
+                        let old = std::mem::replace(
+                            &mut self.state,
+                            TarState::Header(Vec::with_capacity(512)),
+                        );
+                        if let TarState::Body {
+                            capture, header, ..
+                        } = old
+                        {
+                            self.on_body_done(*header, capture.unwrap_or_default());
+                        }
+                    }
+                }
             }
-            continue;
         }
-        zero_blocks = 0;
+    }
+
+    fn on_header(&mut self, block: &[u8]) {
+        let lang = self.lang;
+        if block.iter().all(|&b| b == 0) {
+            self.saw_any = true;
+            self.zero_blocks += 1;
+            if self.zero_blocks >= 2 {
+                self.finished = true;
+                self.state = TarState::Done;
+            }
+            return;
+        }
         if !tar_checksum_ok(block) {
-            return Err(if lang.is_zh() {
-                format!(
-                    "TAR 第 {} 个头部校验和不对，文件可能已损坏",
-                    entries.len() + 1
-                )
+            if !self.saw_any && self.entries.is_empty() {
+                // Probe case (gzip content sniffing): not a tar.
+                self.not_tar = true;
             } else {
-                format!(
-                    "TAR header {} has a bad checksum; the file may be corrupt",
-                    entries.len() + 1
-                )
-            });
+                self.error = Some(if lang.is_zh() {
+                    format!(
+                        "TAR 第 {} 个头部校验和不对，文件可能已损坏",
+                        self.entries.len() + 1
+                    )
+                } else {
+                    format!(
+                        "TAR header {} has a bad checksum; the file may be corrupt",
+                        self.entries.len() + 1
+                    )
+                });
+            }
+            return;
         }
-        if entries.len() as u64 >= MAX_ENTRIES {
-            return Err(if lang.is_zh() {
+        self.saw_any = true;
+        self.zero_blocks = 0;
+        if self.entries.len() as u64 >= MAX_ENTRIES {
+            self.error = Some(if lang.is_zh() {
                 format!("TAR 条目数超过安全上限 {MAX_ENTRIES}，拒绝解析")
             } else {
                 format!(
                     "TAR entry count exceeds the safety limit of {MAX_ENTRIES}; refusing to parse"
                 )
             });
+            return;
         }
         let name_raw = tar_field(block, 0, 100);
         let prefix_raw = tar_field(block, 345, 155);
-        let mut name = if !prefix_raw.is_empty() && &block[257..262] == b"ustar" {
+        let name = if !prefix_raw.is_empty() && &block[257..262] == b"ustar" {
             format!(
                 "{}/{}",
                 String::from_utf8_lossy(prefix_raw),
@@ -1472,104 +1918,120 @@ fn parse_tar(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
         } else {
             String::from_utf8_lossy(name_raw).into_owned()
         };
-        let size = tar_octal(block, 124, 12, lang)?;
+        let size = match tar_octal(block, 124, 12, lang) {
+            Ok(v) => v,
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
         let mode = tar_octal(block, 100, 8, lang).unwrap_or(0);
         let typeflag = block[156];
         let link_raw = tar_field(block, 157, 100);
-        let mut link_target = if link_raw.is_empty() {
+        let link_target = if link_raw.is_empty() {
             None
         } else {
             Some(String::from_utf8_lossy(link_raw).into_owned())
         };
-
-        let data_start = pos + 512;
-        let padded = size
-            .checked_add(511)
-            .map(|v| v / 512 * 512)
-            .ok_or_else(|| {
-                pick(lang, "TAR 条目大小溢出", "TAR entry size overflows").to_string()
-            })?;
-        let data_end = (data_start as u64).checked_add(padded).ok_or_else(|| {
-            pick(lang, "TAR 条目范围溢出", "TAR entry range overflows").to_string()
-        })?;
-        if data_end > data.len() as u64 {
-            return Err(if lang.is_zh() {
-                format!("TAR 条目「{name}」的数据被截断（声称 {size} 字节，文件不够长）")
+        let padded = match size.checked_add(511).map(|v| v / 512 * 512) {
+            Some(v) => v,
+            None => {
+                self.error =
+                    Some(pick(lang, "TAR 条目大小溢出", "TAR entry size overflows").into());
+                return;
+            }
+        };
+        let capture = matches!(typeflag, b'x' | b'g' | b'L' | b'K');
+        if capture {
+            let cap = if matches!(typeflag, b'x' | b'g') {
+                MAX_NAME_BYTES * 16
             } else {
-                format!(
-                    "TAR entry \"{name}\" data is truncated (claims {size} bytes, file is too short)"
-                )
-            });
+                MAX_NAME_BYTES
+            };
+            if size > cap as u64 {
+                self.error = Some(
+                    pick(
+                        lang,
+                        "TAR pax/长名扩展头过大，拒绝解析",
+                        "TAR pax/longname extended header is too large; refusing to parse",
+                    )
+                    .into(),
+                );
+                return;
+            }
         }
-        let body_len = usize::try_from(size)
-            .map_err(|_| pick(lang, "TAR 条目大小异常", "TAR entry size is invalid").to_string())?;
-        let body = &data[data_start..data_start + body_len];
+        let header = TarHeader {
+            name,
+            size,
+            mode,
+            typeflag,
+            link_target,
+        };
+        if padded == 0 {
+            self.on_body_done(header, Vec::new());
+        } else {
+            self.state = TarState::Body {
+                remaining: padded,
+                capture: if capture { Some(Vec::new()) } else { None },
+                capture_len: size as usize,
+                header: Box::new(header),
+            };
+        }
+    }
 
+    fn on_body_done(&mut self, header: TarHeader, body: Vec<u8>) {
+        let lang = self.lang;
+        let TarHeader {
+            mut name,
+            size,
+            mode,
+            typeflag,
+            mut link_target,
+        } = header;
         match typeflag {
             b'x' | b'g' => {
-                // pax 扩展头：path/linkpath/size 覆盖下一个条目（g 为全局，同样收集）。
-                if body_len > MAX_NAME_BYTES * 16 {
-                    return Err(pick(
-                        lang,
-                        "TAR pax 扩展头过大，拒绝解析",
-                        "TAR pax extended header is too large; refusing to parse",
-                    )
-                    .into());
-                }
-                for (k, v) in parse_pax(body) {
-                    pending_pax.insert(k, v);
+                for (k, v) in parse_pax(&body) {
+                    self.pending_pax.insert(k, v);
                 }
             }
             b'L' => {
-                if body_len > MAX_NAME_BYTES {
-                    return Err(pick(
-                        lang,
-                        "TAR GNU 长文件名过长，拒绝解析",
-                        "TAR GNU long filename is too long; refusing to parse",
-                    )
-                    .into());
-                }
-                pending_long_name =
-                    Some(String::from_utf8_lossy(tar_field(body, 0, body.len())).into_owned());
+                self.pending_long_name =
+                    Some(String::from_utf8_lossy(tar_field(&body, 0, body.len())).into_owned());
             }
             b'K' => {
-                if body_len > MAX_NAME_BYTES {
-                    return Err(pick(
-                        lang,
-                        "TAR GNU 长链接目标过长，拒绝解析",
-                        "TAR GNU long link target is too long; refusing to parse",
-                    )
-                    .into());
-                }
-                pending_long_link =
-                    Some(String::from_utf8_lossy(tar_field(body, 0, body.len())).into_owned());
+                self.pending_long_link =
+                    Some(String::from_utf8_lossy(tar_field(&body, 0, body.len())).into_owned());
             }
             _ => {
-                if let Some(p) = pending_pax.remove("path") {
+                if let Some(p) = self.pending_pax.remove("path") {
                     name = p;
                 }
-                if let Some(p) = pending_pax.remove("linkpath") {
+                if let Some(p) = self.pending_pax.remove("linkpath") {
                     link_target = Some(p);
                 }
-                let eff_size = pending_pax
+                let eff_size = self
+                    .pending_pax
                     .remove("size")
                     .and_then(|s| s.parse::<u64>().ok())
                     .unwrap_or(size);
-                if let Some(n) = pending_long_name.take() {
+                if let Some(n) = self.pending_long_name.take() {
                     name = n;
                 }
-                if let Some(l) = pending_long_link.take() {
+                if let Some(l) = self.pending_long_link.take() {
                     link_target = Some(l);
                 }
                 if name.len() > MAX_NAME_BYTES {
-                    return Err(pick(
-                        lang,
-                        "TAR 条目文件名过长，拒绝解析",
-                        "TAR entry filename is too long; refusing to parse",
-                    )
-                    .into());
+                    self.error = Some(
+                        pick(
+                            lang,
+                            "TAR 条目文件名过长，拒绝解析",
+                            "TAR entry filename is too long; refusing to parse",
+                        )
+                        .into(),
+                    );
+                    return;
                 }
-                entries.push(Entry {
+                self.entries.push(Entry {
                     raw_name: name.as_bytes().to_vec(),
                     is_dir: typeflag == b'5' || name.ends_with('/'),
                     is_symlink: typeflag == b'2',
@@ -1590,17 +2052,61 @@ fn parse_tar(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
                 });
             }
         }
-        pos = data_end as usize;
     }
-    if entries.is_empty() && zero_blocks == 0 {
+
+    fn finish(self) -> Result<Vec<Entry>, String> {
+        let lang = self.lang;
+        if let Some(e) = self.error {
+            return Err(e);
+        }
+        match &self.state {
+            TarState::Body { header, .. } => {
+                return Err(if lang.is_zh() {
+                    format!(
+                        "TAR 条目「{}」的数据被截断（声称 {} 字节，文件不够长）",
+                        header.name, header.size
+                    )
+                } else {
+                    format!(
+                        "TAR entry \"{}\" data is truncated (claims {} bytes, file is too short)",
+                        header.name, header.size
+                    )
+                });
+            }
+            TarState::Header(buf) if !buf.is_empty() && !self.finished => {
+                return Err(pick(
+                    lang,
+                    "TAR 头部被截断（不足 512 字节）",
+                    "TAR header is truncated (under 512 bytes)",
+                )
+                .into());
+            }
+            _ => {}
+        }
+        if self.entries.is_empty() && self.zero_blocks == 0 {
+            return Err(pick(
+                lang,
+                "TAR 里一个条目都没读到，文件可能已损坏",
+                "no entries could be read from the TAR; the file may be corrupt",
+            )
+            .into());
+        }
+        Ok(self.entries)
+    }
+}
+
+fn parse_tar(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
+    let mut parser = TarParser::new(lang);
+    parser.feed(data);
+    if parser.not_tar {
         return Err(pick(
             lang,
-            "TAR 里一个条目都没读到，文件可能已损坏",
-            "no entries could be read from the TAR; the file may be corrupt",
+            "TAR 第 1 个头部校验和不对，文件可能已损坏",
+            "TAR header 1 has a bad checksum; the file may be corrupt",
         )
         .into());
     }
-    Ok(entries)
+    parser.finish()
 }
 
 // ---------------------------------------------------------------------------
@@ -2001,7 +2507,7 @@ fn build_report(
 
         // 编码：ZIP 非 ASCII 文件名的 legacy 编码推断。
         if format == "zip" && !e.raw_name.iter().all(|b| b.is_ascii()) {
-            let (_, legacy, guessed) = decode_zip_name(&e.raw_name, e.utf8_flag);
+            let (_, legacy, guessed, audit) = decode_zip_name(&e.raw_name, e.utf8_flag);
             if legacy {
                 let (message, hint) = match guessed {
                     Some("UTF-8") => (
@@ -2053,6 +2559,7 @@ fn build_report(
                     &hint,
                 );
                 f.preview = Some(name.clone());
+                f.encoding = audit;
                 findings.push(f);
             }
         }
@@ -2297,6 +2804,8 @@ fn build_report(
         total_compressed,
         findings,
         exit_override: None,
+        coverage: coverage_for(format),
+        fail_on: Severity::High,
     }
 }
 
@@ -2317,6 +2826,22 @@ fn human_size(n: u64) -> String {
     } else {
         format!("{v:.1} {}", UNITS[u])
     }
+}
+
+/// Escape control / bidi-control characters for the human report so
+/// a hostile entry name cannot inject terminal escape sequences or
+/// visually reorder the output. JSON keeps the raw value (escaped
+/// per JSON rules) for scripts.
+fn sanitize_terminal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            out.push_str(&format!("\\u{{{:04X}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn report_human(r: &Report, lang: Lang) -> String {
@@ -2343,12 +2868,17 @@ fn report_human(r: &Report, lang: Lang) -> String {
     let format_label = match r.format {
         "zip" => "ZIP",
         "tar" => "TAR",
+        "tar.gz" => "TAR.GZ",
         "gzip" => "gzip",
         "unsupported" => pick(lang, "不支持的格式", "unsupported format"),
         _ => pick(lang, "未知格式", "unknown format"),
     };
     if lang.is_zh() {
-        out.push_str(&format!("文件: {}（{}）\n", r.file, format_label));
+        out.push_str(&format!(
+            "文件: {}（{}）\n",
+            sanitize_terminal(&r.file),
+            format_label
+        ));
         if r.format != "unsupported" {
             out.push_str(&format!(
                 "里面有 {} 个条目，压缩后 {}，解压后约 {}。\n",
@@ -2358,7 +2888,11 @@ fn report_human(r: &Report, lang: Lang) -> String {
             ));
         }
     } else {
-        out.push_str(&format!("File: {} ({})\n", r.file, format_label));
+        out.push_str(&format!(
+            "File: {} ({})\n",
+            sanitize_terminal(&r.file),
+            format_label
+        ));
         if r.format != "unsupported" {
             out.push_str(&format!(
                 "{} entries, {} compressed, about {} extracted.\n",
@@ -2385,25 +2919,26 @@ fn report_human(r: &Report, lang: Lang) -> String {
                 "\n{}. [{}] {}\n",
                 i + 1,
                 f.severity.label(lang),
-                f.message
+                sanitize_terminal(&f.message)
             ));
             if !f.entry.is_empty() {
                 out.push_str(&format!(
                     "   {}: {}\n",
                     pick(lang, "文件", "Entry"),
-                    f.entry
+                    sanitize_terminal(&f.entry)
                 ));
             }
             if let Some(p) = &f.preview {
                 out.push_str(&format!(
-                    "   {}: {p}\n",
-                    pick(lang, "文件名推测是", "Filename probably is")
+                    "   {}: {}\n",
+                    pick(lang, "文件名推测是", "Filename probably is"),
+                    sanitize_terminal(p)
                 ));
             }
             out.push_str(&format!(
                 "   {}: {}\n",
                 pick(lang, "修复建议", "Fix"),
-                f.suggestion
+                sanitize_terminal(&f.suggestion)
             ));
         }
     }
@@ -2445,6 +2980,16 @@ pub(crate) fn report_json(r: &Report) -> String {
     out.push_str(&format!(",\"total_uncompressed\":{}", r.total_uncompressed));
     out.push_str(&format!(",\"total_compressed\":{}", r.total_compressed));
     out.push_str(&format!(",\"verdict\":{}", json_str(r.verdict())));
+    out.push_str(&format!(",\"status\":{}", json_str(r.status())));
+    out.push_str(&format!(
+        ",\"coverage\":{{\"structure\":{},\"contents\":{},\"crc\":{},\"nested_archives\":{},\"sizes\":{}}}",
+        json_str(r.coverage.structure),
+        json_str(r.coverage.contents),
+        json_str(r.coverage.crc),
+        json_str(r.coverage.nested_archives),
+        json_str(r.coverage.sizes)
+    ));
+    out.push_str(&format!(",\"fail_on\":{}", json_str(r.fail_on.as_str())));
     out.push_str(",\"findings\":[");
     for (i, f) in r.findings.iter().enumerate() {
         if i > 0 {
@@ -2460,6 +3005,19 @@ pub(crate) fn report_json(r: &Report) -> String {
         ));
         if let Some(p) = &f.preview {
             out.push_str(&format!(",\"preview\":{}", json_str(p)));
+        }
+        if let Some(e) = &f.encoding {
+            out.push_str(&format!(
+                ",\"encoding\":{{\"raw_hex\":{},\"guess\":{},\"confidence\":{:.2},\"alternatives\":[{}]}}",
+                json_str(&e.raw_hex),
+                e.guess.map(json_str).unwrap_or_else(|| "null".to_string()),
+                e.confidence,
+                e.alternatives
+                    .iter()
+                    .map(|a| json_str(a))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ));
         }
         out.push('}');
     }

@@ -36,8 +36,8 @@ use crate::{check_path, error_report_json, pick, report_json, Lang, DEFAULT_MAX_
 
 const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MODERN_VERSION: &str = "2026-07-28";
-const INSTRUCTIONS_ZH: &str = "解压前先体检压缩包：check_archive 只读检查 ZIP/未压缩 TAR/单文件 gzip（路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码乱码等），返回与 CLI --json 相同的报告。verdict 为 block 时不要解压；isError 表示没查成（未知），同样不要解压。ok 不等于安全。服务器没有解压/写入/执行工具。";
-const INSTRUCTIONS_EN: &str = "Vet an archive before extracting it: check_archive read-only checks ZIP / uncompressed TAR / single-file gzip (path traversal, escaping links, decompression bombs, double-extension disguises, legacy-encoding mojibake, …) and returns the same report as the CLI --json. On verdict block, do not extract; isError means unchecked (unknown) — also do not extract. ok does not mean safe. The server has no extract/write/execute tool.";
+const INSTRUCTIONS_ZH: &str = "解压前先体检压缩包：check_archive 只读检查 ZIP/TAR/.tar.gz/单文件 gzip（路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码乱码等），返回与 CLI --json 相同的报告。verdict 为 block 时不要解压；isError 表示没查成（未知），同样不要解压。ok 不等于安全。服务器没有解压/写入/执行工具。";
+const INSTRUCTIONS_EN: &str = "Vet an archive before extracting it: check_archive read-only checks ZIP / TAR / .tar.gz / single-file gzip (path traversal, escaping links, decompression bombs, double-extension disguises, legacy-encoding mojibake, …) and returns the same report as the CLI --json. On verdict block, do not extract; isError means unchecked (unknown) — also do not extract. ok does not mean safe. The server has no extract/write/execute tool.";
 
 fn result(id: Value, value: Value) -> Value {
     Value::Obj(vec![
@@ -113,13 +113,13 @@ fn text_content(text: String, is_error: bool) -> Value {
 fn tools_list(lang: Lang) -> Value {
     let description = pick(
         lang,
-        "解压前只读体检一个 ZIP / 未压缩 TAR / 单文件 gzip 压缩包，返回与 CLI --json 相同的报告（verdict: ok/warn/block 与 findings）。只读：不解压、不写文件、不执行任何东西。verdict 为 block 不要解压；isError 表示没查成，同样不要解压。ok 不等于安全。",
-        "Read-only pre-extraction check of one ZIP / uncompressed TAR / single-file gzip archive; returns the same report as the CLI --json (verdict ok/warn/block plus findings). Read-only: never extracts, writes, or executes anything. On verdict block do not extract; isError means unchecked — also do not extract. ok does not mean safe.",
+        "解压前只读体检一个 ZIP / TAR / .tar.gz / 单文件 gzip 压缩包，返回与 CLI --json 相同的报告（verdict: ok/warn/block 与 findings）。只读：不解压、不写文件、不执行任何东西。verdict 为 block 不要解压；isError 表示没查成，同样不要解压。ok 不等于安全。",
+        "Read-only pre-extraction check of one ZIP / TAR / .tar.gz / single-file gzip archive; returns the same report as the CLI --json (verdict ok/warn/block plus findings). Read-only: never extracts, writes, or executes anything. On verdict block do not extract; isError means unchecked — also do not extract. ok does not mean safe.",
     );
     let path_desc = pick(
         lang,
-        "要体检的压缩包文件路径（ZIP、未压缩 TAR 或单文件 gzip；.tar.gz/RAR/7z 不支持）。只读，文件不会被修改。",
-        "Path to the archive file to check (ZIP, uncompressed TAR, or single-file gzip; .tar.gz/RAR/7z unsupported). Read-only; the file is never modified.",
+        "要体检的压缩包文件路径（ZIP、TAR、.tar.gz/.tgz 或单文件 gzip；RAR/7z 等不支持）。只读，文件不会被修改。",
+        "Path to the archive file to check (ZIP, TAR, .tar.gz/.tgz, or single-file gzip; RAR/7z etc. unsupported). Read-only; the file is never modified.",
     );
     let ratio_desc = pick(
         lang,
@@ -146,6 +146,29 @@ fn tools_list(lang: Lang) -> Value {
                                 ("type", s("number")),
                                 ("exclusiveMinimum", Value::Num(0.0)),
                                 ("description", s(ratio_desc)),
+                            ]),
+                        ),
+                        (
+                            "fail_on",
+                            obj(vec![
+                                ("type", s("string")),
+                                (
+                                    "enum",
+                                    Value::Arr(vec![
+                                        s("info"),
+                                        s("warn"),
+                                        s("high"),
+                                        s("critical"),
+                                    ]),
+                                ),
+                                (
+                                    "description",
+                                    s(pick(
+                                        lang,
+                                        "可选。达到该级别即 verdict=block（与 CLI --fail-on 相同）。默认 high。",
+                                        "Optional. Findings at or above this severity make the verdict block (same as CLI --fail-on). Default high.",
+                                    )),
+                                ),
                             ]),
                         ),
                     ]),
@@ -176,6 +199,7 @@ fn tools_list(lang: Lang) -> Value {
                                     Value::Arr(vec![
                                         s("zip"),
                                         s("tar"),
+                                        s("tar.gz"),
                                         s("gzip"),
                                         s("unsupported"),
                                         s("unknown"),
@@ -200,6 +224,65 @@ fn tools_list(lang: Lang) -> Value {
                             obj(vec![
                                 ("type", s("string")),
                                 ("enum", Value::Arr(vec![s("ok"), s("warn"), s("block")])),
+                            ]),
+                        ),
+                        (
+                            "status",
+                            obj(vec![
+                                ("type", s("string")),
+                                (
+                                    "enum",
+                                    Value::Arr(vec![
+                                        s("no_structural_findings"),
+                                        s("structural_findings_present"),
+                                        s("not_checked"),
+                                    ]),
+                                ),
+                            ]),
+                        ),
+                        (
+                            "coverage",
+                            obj(vec![
+                                ("type", s("object")),
+                                (
+                                    "properties",
+                                    obj(vec![
+                                        ("structure", obj(vec![("type", s("string"))])),
+                                        ("contents", obj(vec![("type", s("string"))])),
+                                        ("crc", obj(vec![("type", s("string"))])),
+                                        (
+                                            "nested_archives",
+                                            obj(vec![("type", s("string"))]),
+                                        ),
+                                        ("sizes", obj(vec![("type", s("string"))])),
+                                    ]),
+                                ),
+                                (
+                                    "required",
+                                    Value::Arr(vec![
+                                        s("structure"),
+                                        s("contents"),
+                                        s("crc"),
+                                        s("nested_archives"),
+                                        s("sizes"),
+                                    ]),
+                                ),
+                                ("additionalProperties", Value::Bool(false)),
+                            ]),
+                        ),
+                        (
+                            "fail_on",
+                            obj(vec![
+                                ("type", s("string")),
+                                (
+                                    "enum",
+                                    Value::Arr(vec![
+                                        s("info"),
+                                        s("warn"),
+                                        s("high"),
+                                        s("critical"),
+                                    ]),
+                                ),
                             ]),
                         ),
                         (
@@ -233,6 +316,67 @@ fn tools_list(lang: Lang) -> Value {
                                                 ("message", obj(vec![("type", s("string"))])),
                                                 ("suggestion", obj(vec![("type", s("string"))])),
                                                 ("preview", obj(vec![("type", s("string"))])),
+                                                (
+                                                    "encoding",
+                                                    obj(vec![
+                                                        ("type", s("object")),
+                                                        (
+                                                            "properties",
+                                                            obj(vec![
+                                                                (
+                                                                    "raw_hex",
+                                                                    obj(vec![(
+                                                                        "type",
+                                                                        s("string"),
+                                                                    )]),
+                                                                ),
+                                                                (
+                                                                    "guess",
+                                                                    obj(vec![(
+                                                                        "type",
+                                                                        Value::Arr(vec![
+                                                                            s("string"),
+                                                                            s("null"),
+                                                                        ]),
+                                                                    )]),
+                                                                ),
+                                                                (
+                                                                    "confidence",
+                                                                    obj(vec![(
+                                                                        "type",
+                                                                        s("number"),
+                                                                    )]),
+                                                                ),
+                                                                (
+                                                                    "alternatives",
+                                                                    obj(vec![
+                                                                        ("type", s("array")),
+                                                                        (
+                                                                            "items",
+                                                                            obj(vec![(
+                                                                                "type",
+                                                                                s("string"),
+                                                                            )]),
+                                                                        ),
+                                                                    ]),
+                                                                ),
+                                                            ]),
+                                                        ),
+                                                        (
+                                                            "required",
+                                                            Value::Arr(vec![
+                                                                s("raw_hex"),
+                                                                s("guess"),
+                                                                s("confidence"),
+                                                                s("alternatives"),
+                                                            ]),
+                                                        ),
+                                                        (
+                                                            "additionalProperties",
+                                                            Value::Bool(false),
+                                                        ),
+                                                    ]),
+                                                ),
                                             ]),
                                         ),
                                         (
@@ -265,6 +409,9 @@ fn tools_list(lang: Lang) -> Value {
                         s("total_uncompressed"),
                         s("total_compressed"),
                         s("verdict"),
+                        s("status"),
+                        s("coverage"),
+                        s("fail_on"),
                         s("findings"),
                     ]),
                 ),
@@ -309,13 +456,13 @@ fn call_tool(params: &Value, lang: Lang) -> Value {
         );
     };
     for (key, _) in pairs {
-        if key != "path" && key != "max_ratio" {
+        if key != "path" && key != "max_ratio" && key != "fail_on" {
             return text_content(
                 if lang.is_zh() {
-                    format!("check_archive 不认识参数「{key}」（只有 path 与 max_ratio）")
+                    format!("check_archive 不认识参数「{key}」（只有 path、max_ratio 与 fail_on）")
                 } else {
                     format!(
-                        "check_archive does not accept argument \"{key}\" (only path and max_ratio)"
+                        "check_archive does not accept argument \"{key}\" (only path, max_ratio and fail_on)"
                     )
                 },
                 true,
@@ -357,10 +504,29 @@ fn call_tool(params: &Value, lang: Lang) -> Value {
         },
     };
 
+    let fail_on = match args.get("fail_on") {
+        None => crate::Severity::High,
+        Some(v) => match v.as_str().and_then(crate::Severity::parse) {
+            Some(sev) => sev,
+            None => {
+                return text_content(
+                    pick(
+                        lang,
+                        "fail_on 只接受 info|warn|high|critical",
+                        "fail_on expects info|warn|high|critical",
+                    )
+                    .into(),
+                    true,
+                )
+            }
+        },
+    };
+
     match check_path(path, max_ratio, lang) {
         // CLI exit 0/1: normal result (block included). Exit 2
         // (unsupported format report): isError, report still attached.
-        Ok(report) => {
+        Ok(mut report) => {
+            report.fail_on = fail_on;
             let is_error = report.exit_code() == 2;
             report_content(&report_json(&report), is_error)
         }

@@ -390,6 +390,13 @@ fn gbk_filename_preview() {
     assert_eq!(code, 0, "warn 不应拦截: {stdout}");
     assert!(stdout.contains("\"code\":\"ENCODING_LEGACY\""), "{stdout}");
     assert!(stdout.contains("\"preview\":\"中文发票.txt\""), "{stdout}");
+    assert!(
+        stdout.contains("\"encoding\":{\"raw_hex\":\"D6D0CEC4B7A2C6B12E747874\""),
+        "{stdout}"
+    );
+    assert!(stdout.contains("\"guess\":\"GBK\""), "{stdout}");
+    assert!(stdout.contains("\"confidence\":"), "{stdout}");
+    assert!(stdout.contains("\"alternatives\":["), "{stdout}");
     assert!(stdout.contains("\"verdict\":\"warn\""), "{stdout}");
 
     let (code, stdout, _) = run_unpackvet("gbk.zip", &bytes, &[]);
@@ -520,6 +527,11 @@ fn bidi_spoof_and_control_chars_blocked() {
     let (code, stdout, _) = run_unpackvet("esc.zip", &bytes, &["--json"]);
     assert_eq!(code, 1, "{stdout}");
     assert!(stdout.contains("\"code\":\"CONTROL_CHARS\""), "{stdout}");
+    // 人类报告转义控制字符，不把原始 ESC 吐进终端。
+    let (code, stdout, _) = run_unpackvet("esc.zip", &bytes, &[]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!stdout.contains('\u{1b}'), "raw ESC leaked: {stdout:?}");
+    assert!(stdout.contains("\\u{001B}"), "{stdout}");
 
     // U+200F 方向标记在 RTL 语言文件名里正常，不应误报。
     let bytes = build_zip(&[z("report\u{200f}.txt", b"x")]);
@@ -794,15 +806,12 @@ fn tar_pax_path_traversal() {
 
 #[test]
 fn unsupported_formats_exit_2() {
-    // gzip magic
+    // 截断的 gzip：解析错误 exit 2（tar.gz 已支持，不再报不支持）。
     let (code, stdout, _) =
         run_unpackvet("x.tar.gz", &[0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0], &["--json"]);
     assert_eq!(code, 2, "{stdout}");
-    assert!(
-        stdout.contains("\"code\":\"UNSUPPORTED_FORMAT\""),
-        "{stdout}"
-    );
-    assert!(stdout.contains("\"format\":\"unsupported\""), "{stdout}");
+    assert!(stdout.contains("\"error\""), "{stdout}");
+    assert!(!stdout.contains("UNSUPPORTED_FORMAT"), "{stdout}");
 
     // 7z magic
     let (code, stdout, _) = run_unpackvet(
@@ -1163,7 +1172,7 @@ fn build_gzip(fname: Option<&str>, body: &[u8], claimed_isize: Option<u32>) -> V
 }
 
 #[test]
-fn gzip_single_file_vetted_tar_gz_unsupported() {
+fn gzip_single_file_and_tar_gz_vetted() {
     // 正常单文件 gzip：FNAME + ISIZE 体检，ok。
     let bytes = build_gzip(Some("report.txt"), b"hello gzip world", None);
     let (code, stdout, _) = run_unpackvet("report.txt.gz", &bytes, &["--json"]);
@@ -1183,18 +1192,20 @@ fn gzip_single_file_vetted_tar_gz_unsupported() {
     assert_eq!(code, 1, "{stdout}");
     assert!(stdout.contains("DOUBLE_EXTENSION"), "{stdout}");
 
-    // ISIZE 声明膨胀比像炸弹 -> BOMB_RATIO。
+    // 伪造 ISIZE：整流校验时对不上 -> 解析错误 exit 2，不再拿
+    // 声明值当大小报 BOMB_RATIO。
     let bytes = build_gzip(Some("big.bin"), b"tiny", Some(500 * 1024 * 1024));
     let (code, stdout, _) = run_unpackvet("big.bin.gz", &bytes, &["--json"]);
-    assert_eq!(code, 1, "{stdout}");
-    assert!(stdout.contains("BOMB_RATIO"), "{stdout}");
+    assert_eq!(code, 2, "{stdout}");
+    assert!(stdout.contains("ISIZE"), "{stdout}");
 
-    // .tar.gz 与 FNAME=.tar：内层条目看不到，诚实不支持 exit 2。
+    // 名为 .tar.gz / FNAME=.tar 但内层不是 tar：exit 2，不降级假装
+    // 单文件 gzip 通过。
     let bytes = build_gzip(Some("bundle.tar"), b"tarbytes", None);
     for name in ["bundle.tar.gz", "bundle.tgz", "renamed.gz"] {
         let (code, stdout, _) = run_unpackvet(name, &bytes, &["--json"]);
         assert_eq!(code, 2, "{name}: {stdout}");
-        assert!(stdout.contains("UNSUPPORTED_FORMAT"), "{name}: {stdout}");
+        assert!(stdout.contains("\"error\""), "{name}: {stdout}");
     }
 
     // 无 FNAME 且内层类型不明：warn 提醒只查了外层，不拦截。
@@ -1217,4 +1228,152 @@ fn gzip_single_file_vetted_tar_gz_unsupported() {
     bytes[3] |= 0x80;
     let (code, _, _) = run_unpackvet("reserved.gz", &bytes, &["--json"]);
     assert_eq!(code, 2);
+}
+
+/// Fixed-Huffman deflate bomb: one literal + repeated len-258/dist-1
+/// matches. ~12.9 MiB of 'A' from ~81 KiB compressed.
+fn build_gzip_bomb(matches: usize) -> Vec<u8> {
+    fn rev(code: u32, len: u32) -> u32 {
+        let mut r = 0u32;
+        for i in 0..len {
+            r |= ((code >> (len - 1 - i)) & 1) << i;
+        }
+        r
+    }
+    struct Bits {
+        out: Vec<u8>,
+        buf: u32,
+        cnt: u32,
+    }
+    impl Bits {
+        fn put(&mut self, v: u32, n: u32) {
+            self.buf |= v << self.cnt;
+            self.cnt += n;
+            while self.cnt >= 8 {
+                self.out.push(self.buf as u8);
+                self.buf >>= 8;
+                self.cnt -= 8;
+            }
+        }
+        fn code(&mut self, code: u32, len: u32) {
+            self.put(rev(code, len), len);
+        }
+    }
+    let mut b = Bits {
+        out: Vec::new(),
+        buf: 0,
+        cnt: 0,
+    };
+    b.put(1, 1); // BFINAL
+    b.put(1, 2); // BTYPE=fixed
+    b.code(0x30 + 65, 8); // literal 'A'
+    for _ in 0..matches {
+        b.code(0xC0 + 5, 8); // sym 285 = len 258
+        b.code(0, 5); // dist sym 0 = dist 1
+    }
+    b.code(0, 7); // end of block (256)
+    if b.cnt > 0 {
+        b.out.push(b.buf as u8);
+    }
+    let total = 1 + matches * 258;
+    let mut out = vec![0x1f, 0x8b, 8, 0x08, 0, 0, 0, 0, 0, 255];
+    out.extend_from_slice(b"big.bin\0");
+    out.extend_from_slice(&b.out);
+    out.extend_from_slice(&crc32(&vec![b'A'; total]).to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out
+}
+
+#[test]
+fn tar_gz_streaming_and_false_ok_guards() {
+    // 真 tar.gz：条目全量体检，穿越条目照样拦截。
+    let tar = build_tar(&[t("ok.txt", b"hello"), t("../evil.txt", b"x")]);
+    let bytes = build_gzip(Some("bundle.tar"), &tar, None);
+    let (code, stdout, _) = run_unpackvet("bundle.tar.gz", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"format\":\"tar.gz\""), "{stdout}");
+    assert!(stdout.contains("\"entries\":2"), "{stdout}");
+    assert!(stdout.contains("PATH_TRAVERSAL"), "{stdout}");
+    assert!(stdout.contains("\"crc\":\"checked\""), "{stdout}");
+    assert!(stdout.contains("\"sizes\":\"measured_stream\""), "{stdout}");
+
+    // 干净 tar.gz（改名 .gz 也按内容识别）通过。
+    let tar = build_tar(&[t("ok.txt", b"hello")]);
+    let bytes = build_gzip(None, &tar, None);
+    let (code, stdout, _) = run_unpackvet("renamed.gz", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"format\":\"tar.gz\""), "{stdout}");
+    assert!(
+        stdout.contains("\"status\":\"no_structural_findings\""),
+        "{stdout}"
+    );
+
+    // 单文件 gzip 尾部 CRC 损坏：整流校验必须抓到，不能提前停流假 ok。
+    let mut bytes = build_gzip(Some("report.txt"), b"hello gzip world", None);
+    let n = bytes.len();
+    bytes[n - 8] ^= 0xff;
+    let (code, stdout, _) = run_unpackvet("report.txt.gz", &bytes, &["--json"]);
+    assert_eq!(code, 2, "{stdout}");
+    assert!(stdout.contains("CRC32"), "{stdout}");
+
+    // 单文件 gzip 后面拼垃圾 / 第二个成员损坏：同样不能假 ok。
+    let mut bytes = build_gzip(Some("report.txt"), b"hello", None);
+    bytes.extend_from_slice(b"GARBAGE!");
+    let (code, _, _) = run_unpackvet("report.txt.gz", &bytes, &["--json"]);
+    assert_eq!(code, 2);
+
+    // TAR 结束标记后拼第二个归档（普通 tar 与 tar.gz 都算）。
+    let mut tar = build_tar(&[t("ok.txt", b"hello")]);
+    tar.extend_from_slice(&build_tar(&[t("../evil.txt", b"x")]));
+    let (code, stdout, _) = run_unpackvet("glued.tar", &tar, &["--json"]);
+    assert_eq!(code, 2, "{stdout}");
+    let bytes = build_gzip(None, &tar, None);
+    let (code, stdout, _) = run_unpackvet("glued.tar.gz", &bytes, &["--json"]);
+    assert_eq!(code, 2, "{stdout}");
+
+    // 实测膨胀比炸弹（单文件 gzip，真实解压量）。
+    let bytes = build_gzip_bomb(50_000);
+    let (code, stdout, _) = run_unpackvet("big.bin.gz", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("BOMB_RATIO"), "{stdout}");
+}
+
+#[test]
+fn fail_on_and_json_contract() {
+    // warn 级发现默认 exit 0；--fail-on warn 升为 block/exit 1。
+    let bytes = build_zip(&[z("setup.exe", b"MZ")]);
+    let (code, stdout, _) = run_unpackvet("setup.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"fail_on\":\"high\""), "{stdout}");
+    assert!(
+        stdout.contains("\"status\":\"structural_findings_present\""),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("\"coverage\":{\"structure\":\"checked\""),
+        "{stdout}"
+    );
+    let (code, stdout, _) = run_unpackvet("setup.zip", &bytes, &["--json", "--fail-on", "warn"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"verdict\":\"block\""), "{stdout}");
+    assert!(stdout.contains("\"fail_on\":\"warn\""), "{stdout}");
+    // 非法 --fail-on 是用法错误 exit 2。
+    let (code, _, _) = run_unpackvet("setup.zip", &bytes, &["--fail-on", "bogus"]);
+    assert_eq!(code, 2);
+}
+
+#[test]
+fn gzip_fhcrc_verified() {
+    let base = build_gzip(None, b"hi", None);
+    let mut good = base.clone();
+    good[3] |= 0x02;
+    let hcrc = (crc32(&good[..10]) & 0xffff) as u16;
+    good.splice(10..10, hcrc.to_le_bytes());
+    let (code, stdout, _) = run_unpackvet("hi.txt.gz", &good, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    let mut bad = good.clone();
+    bad[10] ^= 0xff;
+    let (code, stdout, _) = run_unpackvet("hi.txt.gz", &bad, &["--json"]);
+    assert_eq!(code, 2, "{stdout}");
+    assert!(stdout.contains("FHCRC"), "{stdout}");
 }

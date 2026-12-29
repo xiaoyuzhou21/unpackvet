@@ -4,18 +4,22 @@
 
 > Vet an archive **before** you extract it.
 >
-> 解压之前，先给压缩包做一次体检：只读检查 ZIP / 未压缩 TAR 的路径穿越、链接逃逸、解压炸弹、双扩展名伪装与 GBK 中文乱码，**ok ≠ 安全**。完整中文说明见 [README.zh-CN.md](README.zh-CN.md)。
+> 解压之前，先给压缩包做一次体检：只读检查 ZIP / TAR / `.tar.gz` 的路径穿越、链接逃逸、解压炸弹、双扩展名伪装与 GBK 中文乱码，**ok ≠ 安全**。完整中文说明见 [README.zh-CN.md](README.zh-CN.md)。
 
 [![CI](https://img.shields.io/github/actions/workflow/status/xiaoyuzhou21/unpackvet/ci.yml?branch=main&label=CI)](https://github.com/xiaoyuzhou21/unpackvet/actions)
 [![Release](https://img.shields.io/github/v/release/xiaoyuzhou21/unpackvet)](https://github.com/xiaoyuzhou21/unpackvet/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![xiaoyuzhou21/unpackvet MCP server](https://glama.ai/mcp/servers/xiaoyuzhou21/unpackvet/badges/score.svg)](https://glama.ai/mcp/servers/xiaoyuzhou21/unpackvet)
 
-**~624 KiB · read-only · ZIP + uncompressed TAR + single-file gzip · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**~676 KiB · read-only · ZIP + TAR + `.tar.gz`/`.tgz` + single-file gzip · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
-`unpackvet` is a small, read-only pre-extraction checker for ZIP and
-uncompressed TAR archives. It inspects archive metadata — entry names,
-links, declared sizes and structure — and reports the things that tend
+`unpackvet` is a small, read-only pre-extraction checker for ZIP, TAR
+(uncompressed and `.tar.gz`/`.tgz`) and single-file gzip archives.
+A `.tar.gz` is stream-decompressed in memory only (never written to
+disk) and its entries get the full TAR checks; single-file gzip is
+verified as a whole stream, then vetted at the outer layer only.
+It inspects entry names, links, sizes and structure, and reports the
+things that tend
 to bite *after* extraction: path traversal (Zip-Slip), escaping
 symlinks/hardlinks, write-through-link entries, device/FIFO special
 files, setuid/setgid bits, decompression-bomb ratios, nested archives,
@@ -31,7 +35,7 @@ exit code before any extraction step.
 
 Drag a ZIP/TAR/gzip archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, legacy-encoding filename mojibake. Never extracts, never modifies the file.
 
-**[⬇️ Download the desktop app (v0.1.7, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.1.7)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
+**[⬇️ Download the desktop app (v0.1.8, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.1.8)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
 
 ## Install (one line / let your AI do it / manual)
 
@@ -58,36 +62,45 @@ irm https://raw.githubusercontent.com/xiaoyuzhou21/unpackvet/main/install.ps1 | 
 unpackvet replaces exactly one slice of the archive workflow: the
 **pre-extraction check**. To be explicit:
 
-- ❌ **Not an extractor.** unpackvet never extracts, writes, or modifies
-  archive contents. Extraction stays with your usual tool.
+- ❌ **Not an extractor.** unpackvet never extracts to disk, writes,
+  or modifies archive contents (`.tar.gz`/gzip is stream-decompressed
+  in memory only, for the check). Extraction stays with your usual tool.
 - ❌ **Not antivirus.** It does not scan file contents for malware and
   makes no claim that an archive is "safe" — only that its structure did
   or did not trip the checks below. **ok ≠ safe.**
-- ❌ **ZIP, uncompressed TAR and single-file gzip only.** Compressed
-  TAR (`.tar.gz`, `.tgz`, `.tar.bz2`, … — the entry list lives inside
-  the compressed data and cannot be seen without decompressing), RAR
-  and 7z are **not** supported; they are reported as
-  `UNSUPPORTED_FORMAT` with exit code `2`, never silently passed.
-  Single-file gzip is vetted at the outer layer only: original name
-  (FNAME) and declared uncompressed size (trailer ISIZE); never
-  decompressed, contents never read.
+- ❌ **ZIP, TAR (uncompressed and `.tar.gz`/`.tgz`) and single-file
+  gzip only.** `.tar.gz`/`.tgz` is stream-decompressed in memory
+  (never to disk, no files written), each gzip member's
+  CRC32/ISIZE/FHCRC is verified, and entries get the full TAR
+  checks; trailing garbage or a glued-on second archive is refused
+  (exit code `2`). bzip2/xz/zstd-compressed TAR, RAR and 7z are
+  **not** supported; they are reported as `UNSUPPORTED_FORMAT`
+  with exit code `2`, never silently passed. Single-file gzip is
+  verified as a whole stream (CRC/ISIZE, measured decompressed
+  size), then vetted at the outer layer only (original name and
+  size); inner contents are not checked.
 - ❌ **Not affiliated with WinRAR or 7-Zip**, or with any other archiver.
 
 ## Status
 
-v0.1.7 — legacy filename-encoding guess widened from GBK-only to
-GBK/Big5/Shift_JIS/EUC-KR (heuristic preview, guessed encoding named
-in the finding; unflagged-but-valid UTF-8 and flagged-but-invalid
-UTF-8 now worded accurately); Windows reserved-name false-negative
-fix (`con .txt`-style names now flagged `WINDOWS_RESERVED`);
-single-file gzip vetting (header/trailer only; `.tar.gz`
-still honestly unsupported); special-file/setuid/link-through
-red-team checks; MCP server mode (`unpackvet mcp`, read-only
-`check_archive` tool, same checks as the CLI; see
-[docs/mcp.md](docs/mcp.md)); bilingual interface (`--lang zh|en`,
-locale-following by default). Binary size: 638,568 bytes
-(~624 KiB), measured on a local Linux x86_64 release build
-(2026-12-28). Other platforms will differ.
+v0.1.8 — full `.tar.gz`/`.tgz` vetting (in-memory streaming
+decompression, never to disk; per-member CRC32/ISIZE/FHCRC
+verification; trailing garbage / glued second archive refused;
+4 GiB decompressed-stream safety cap); single-file gzip now
+whole-stream verified with a measured decompressed size (a forged
+ISIZE is now a parse error, exit `2`), still outer layer only;
+JSON gains `status`/`coverage`/`fail_on`, and `ENCODING_LEGACY`
+gains an auditable `encoding` field; new
+`--fail-on info|warn|high|critical` (default `high`; MCP
+`check_archive` gains the matching optional `fail_on`); the human
+report escapes control/bidi-control characters. Legacy
+filename-encoding guess (GBK/Big5/Shift_JIS/EUC-KR),
+special-file/setuid/link-through checks, MCP server mode
+(`unpackvet mcp`, read-only `check_archive` tool; see
+[docs/mcp.md](docs/mcp.md)) and the bilingual interface
+(`--lang zh|en`, locale-following by default) carry over.
+Binary size: 692,304 bytes (~676 KiB), measured on a local
+Linux x86_64 release build (2026-12-29). Other platforms will differ.
 
 ## Install
 
@@ -102,7 +115,7 @@ cargo build --release --locked
 ./target/release/unpackvet check some-archive.zip
 ```
 
-With a Rust toolchain, install from [crates.io](https://crates.io/crates/unpackvet): `cargo install unpackvet`.
+With a Rust toolchain, install from [crates.io](https://crates.io/crates/unpackvet): `cargo install unpackvet` (the crates.io version may lag the latest Release; for the newest build use the Release binary or build from source).
 
 There is also a single-file offline drag-and-drop demo page
 ([demo/index.html](demo/index.html), also attached to the release;
@@ -113,7 +126,7 @@ your device. The demo implements a simplified subset of the CLI rules.
 ## Usage
 
 ```sh
-unpackvet check <file> [--json] [--max-ratio N] [--lang zh|en]
+unpackvet check <file> [--json] [--max-ratio N] [--fail-on LEVEL] [--lang zh|en]
 unpackvet mcp [--lang zh|en]   # MCP server (stdio, read-only check_archive)
 ```
 
@@ -121,14 +134,15 @@ unpackvet mcp [--lang zh|en]   # MCP server (stdio, read-only check_archive)
 | --------------- | ----------------------------------------------------------------------- |
 | `--json`        | Emit machine-readable JSON (single line) instead of the human report.   |
 | `--max-ratio N` | Flag entries/archives whose uncompressed:compressed ratio exceeds `N`. Default 100; only entries (or archives) with at least 10 MiB uncompressed are flagged. |
+| `--fail-on LEVEL` | Findings at or above this severity fail the gate (`verdict` `block`, exit `1`): `info\|warn\|high\|critical`, default `high`. |
 | `--lang zh\|en` | Interface language for help, the human report and errors. Explicit `--lang` wins (any position); without it the locale decides (`LC_ALL` > `LC_MESSAGES` > `LANG`; containing `zh` means Chinese, otherwise English). JSON field names always stay English; JSON values follow the language. |
 
 ### Exit codes
 
 | Code | Meaning                                                                 |
 | ---- | ----------------------------------------------------------------------- |
-| `0`  | Checked: no `high` or `critical` findings (warnings may exist).         |
-| `1`  | Blocked: at least one `high` or `critical` finding. Do not extract.     |
+| `0`  | Checked: no findings at or above `--fail-on` (default `high`; warnings may exist). |
+| `1`  | Blocked: at least one finding at or above `--fail-on` (default `high`/`critical`). Do not extract. |
 | `2`  | Usage or parse error: bad arguments, unreadable file, unsupported or corrupt archive. Nothing was verified — treat as "unknown", not "safe". |
 
 ### Example (human output, real capture)
@@ -176,13 +190,18 @@ unpackvet check examples/evil.zip --json --lang en
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
   "total_uncompressed": 261,
   "total_compressed": 215,
   "verdict": "block",
+  "status": "structural_findings_present",
+  "coverage": {"structure": "checked", "contents": "not_checked",
+               "crc": "not_checked", "nested_archives": "not_checked",
+               "sizes": "declared_only"},
+  "fail_on": "high",
   "findings": [
     {"severity": "critical", "code": "PATH_TRAVERSAL", "entry": "../../evil.txt",
      "message": "the entry name contains ../ and may write outside the folder you chose (Zip-Slip)",
@@ -202,13 +221,28 @@ unpackvet check examples/evil.zip --json --lang en
 
 Field notes:
 
-- `format`: `"zip"`, `"tar"`, `"gzip"` (single-file gzip), `"unsupported"` (recognised but
+- `format`: `"zip"`, `"tar"`, `"tar.gz"` (`.tar.gz`/`.tgz`),
+  `"gzip"` (single-file gzip), `"unsupported"` (recognised but
   unsupported format, exit `2`), or `"unknown"` (usage/parse error,
   exit `2`, with an extra `error` field).
-- `verdict`: `"ok"` (no `warn` or worse), `"warn"` (only `warn`
-  findings), or `"block"` (any `high`/`critical`). Note that
-  `verdict: "block"` also appears with exit code `2` for unsupported
-  formats and parse errors — always branch on the exit code first.
+- `verdict`: `"block"` (any finding at or above `fail_on`), `"warn"`
+  (none at or above `fail_on`, but some `warn` or worse), or `"ok"`
+  (otherwise). Note that `verdict: "block"` also appears with exit
+  code `2` for unsupported formats and parse errors — always branch
+  on the exit code first.
+- `status`: `"no_structural_findings"` (no structural findings — not
+  the same as safe), `"structural_findings_present"`, or
+  `"not_checked"` (usage/parse error; nothing was checked).
+- `coverage`: what was actually checked, so `ok` cannot be misread
+  as "safe": `structure`/`contents`/`crc`/`nested_archives`/`sizes`,
+  with values such as `checked`, `not_checked`, `outer_only`
+  (single-file gzip structure), `declared_only` (ZIP/TAR sizes are
+  declared values), `measured_stream` (gzip/tar.gz sizes measured
+  from the decompressed stream), `not_applicable` (TAR has no CRC),
+  `none` (not checked). File contents and nested-archive contents
+  are currently always `not_checked`.
+- `fail_on`: the gate threshold used for this report (`--fail-on`,
+  default `"high"`).
 - `findings[].severity`: `"info" | "warn" | "high" | "critical"`
   (`info` is reserved in the contract; no current check emits it).
 - `findings[].preview`: optional; for `ENCODING_LEGACY` it holds the
@@ -217,6 +251,11 @@ Field notes:
   as `entry`, which is already shown decoded. It is not a
   raw-vs-decoded pair, and the guess can be wrong for short
   kanji/hanzi-only names that look valid in several encodings.
+- `findings[].encoding`: optional; for `ENCODING_LEGACY`, the
+  auditable basis for the guess: `raw_hex` (raw name bytes),
+  `guess` (guessed encoding, may be `null`), `confidence`
+  (heuristic score, **not a probability**), `alternatives`
+  (other candidate encodings).
 
 ## Checks
 
@@ -234,12 +273,12 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 | `LINK_THROUGH`             | high   | Entry sits under a symlinked directory; extraction may write through the link, outside the archive (order-independent). |
 | `SPECIAL_FILE`             | high   | Special file: character/block device or FIFO (TAR typeflag or ZIP unix mode), plus socket in ZIP. Extraction may create device/pipe nodes. |
 | `SETUID`                   | high   | Entry carries setuid/setgid bits; running it after extraction may escalate privileges. |
-| `BOMB_RATIO`               | high     | Uncompressed:compressed ratio exceeds `--max-ratio` (decompression-bomb signal). |
+| `BOMB_RATIO`               | high; **critical** past the 4 GiB stream cap | Uncompressed:compressed ratio exceeds `--max-ratio` (decompression-bomb signal); a gzip/tar.gz decompressed stream past the 4 GiB safety cap is also reported here (only the part up to the cut-off was checked). |
 | `ENCRYPTED`                | high     | Entry is encrypted, so its contents cannot be verified before extraction.       |
 | `DOUBLE_EXTENSION`         | high     | Name disguises its real type, e.g. `invoice.pdf.exe` or `photo.jpg.scr`.        |
 | `CASE_COLLISION`           | high     | Two entries differ only by case (`Readme.md` vs `README.md`) — they collide on case-insensitive filesystems. |
-| `UNSUPPORTED_FORMAT`       | high, exit `2` | `.tar.gz`/bzip2/xz/zstd/RAR/7z etc. — explicitly reported, never pretended checked. |
-| `GZIP_INNER_UNKNOWN`       | warn   | Single-file gzip with no original name and unknown inner type; only the outer layer was checked — if the inner file is really a tar, its entries were not checked. |
+| `UNSUPPORTED_FORMAT`       | high, exit `2` | bzip2/xz/zstd-compressed TAR, RAR, 7z etc. — explicitly reported, never pretended checked. |
+| `GZIP_INNER_UNKNOWN`       | warn     | Single-file gzip with unknown inner type: the whole stream was verified and its size measured, but only the outer layer was checked; inner contents were not checked. |
 | `LONG_PATH`                | warn     | Path over 260 chars or a segment over 255; Windows extraction may fail.          |
 | `EXECUTABLE`               | warn     | Entry is an executable/script type (`.exe`, `.bat`, `.sh`, …) — worth a look, not proof of harm. |
 | `NESTED_ARCHIVE`           | warn     | Entry is itself an archive; check it recursively before extracting it.          |
@@ -251,13 +290,21 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 
 ## Limitations (read this before trusting a verdict)
 
-- **gzip checking reads only header/trailer declared values.**
-  Original name from FNAME, uncompressed size from trailer ISIZE
-  (modulo 2^32; multi-member gzip reflects only the last member);
-  never decompressed, CRC not verified. A renamed `.tar.gz` with
-  neither the suffix nor an FNAME exposing `.tar` may be vetted as
-  single-file gzip at the outer layer only — unknown inner type
-  is flagged `GZIP_INNER_UNKNOWN` (warn).
+- **gzip/tar.gz: in-memory streaming decompression, for the check
+  only.** A hand-written inflate runs in memory (never to disk, no
+  files written), verifying each gzip member's CRC32/ISIZE/FHCRC;
+  trailing garbage or a glued-on second archive (non-zero data
+  after the TAR end-of-archive marker) is refused (exit `2`); the
+  decompressed stream has a 4 GiB safety cap, past which a
+  `critical` `BOMB_RATIO` is reported. `.tar.gz`/`.tgz` entries get
+  the full TAR checks; a file named `.tar.gz` (or with FNAME `.tar`)
+  whose inner content is not tar is a parse error (exit `2`).
+  Single-file gzip uses the measured decompressed size (the ISIZE
+  declaration is no longer trusted as the size; a forged ISIZE is
+  now a parse error, exit `2`), but is still vetted at the outer
+  layer only — inner contents are not checked, and an unknown inner
+  type is flagged `GZIP_INNER_UNKNOWN` (warn). bzip2/xz/zstd TAR,
+  RAR and 7z remain unsupported (`UNSUPPORTED_FORMAT`, exit `2`).
 - **ZIP checking reads only the central directory.** Local file
   headers and data regions are not read, CRCs are not verified, and
   entry sizes/ratios are the *declared* values from the directory —
@@ -268,9 +315,12 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 - **Hard limits:** archives over 2 GiB, over 1,000,000 entries, or
   with a filename/link target over 64 KiB are refused (exit `2`).
   Multi-disk (split) ZIPs are not supported.
-- **Terminal injection is flagged, not sanitised:** names containing
-  control characters trip `CONTROL_CHARS` (high), but entry names are
-  still printed as-is in the human report. Prefer `--json` in scripts.
+- **Terminal injection is flagged and escaped in the human report:**
+  names containing control characters trip `CONTROL_CHARS` (high)
+  and bidi controls trip `BIDI_SPOOF` (high); the human report
+  escapes control/bidi-control characters as `\u{001B}` instead of
+  printing them raw into your terminal. JSON still carries the raw
+  value (escaped per JSON rules). Prefer `--json` in scripts.
 - **The demo page is a simplified subset** of the CLI rules (ZIP
   central directory only) and its severities may differ from the CLI.
   It is Chinese by default with an English toggle.
@@ -280,7 +330,7 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 ```sh
 unpackvet check "$ARCHIVE" --json > unpackvet-report.json
 case $? in
-  0) echo "no high/critical findings; extraction may proceed" ;;
+  0) echo "no findings at/above --fail-on (default high); extraction may proceed" ;;
   1) echo "blocked by unpackvet; do not extract" >&2; exit 1 ;;
   2) echo "unpackvet could not verify this archive; stopping" >&2; exit 2 ;;
 esac
@@ -295,16 +345,17 @@ Sample archives live in [examples/](examples/)
 
 Pre-commit hook (vet archives before commit): [docs/pre-commit.md](docs/pre-commit.md). GitHub Actions / GitLab CI templates: [vetkit CI template pack](https://github.com/xiaoyuzhou21/vetkit/tree/main/examples/ci).
 
-(`normal.zip`, `evil.zip`, `gbk.zip`, `bomb.zip`, `link.tar`, plus the
-generator script).
+(`normal.zip`, `evil.zip`, `gbk.zip`, `bomb.zip`, `link.tar`,
+`sample.txt.gz`, plus the generator script).
 
 ## Roadmap
 
-- Later, if there is demand: recursive checking of nested archives,
-  configurable severity thresholds, and possibly more formats
-  (compressed TAR, RAR, 7z are currently unsupported and reported
-  as `UNSUPPORTED_FORMAT`, never pretended checked). The MCP
-  server mode landed in v0.1.3 ([docs/mcp.md](docs/mcp.md)).
+- Later, if there is demand: recursive checking of nested archives
+  and possibly more formats (bzip2/xz/zstd-compressed TAR, RAR, 7z
+  are currently unsupported and reported as `UNSUPPORTED_FORMAT`,
+  never pretended checked). The MCP server mode landed in v0.1.3
+  ([docs/mcp.md](docs/mcp.md)); full `.tar.gz` vetting and the
+  configurable `--fail-on` threshold landed in v0.1.8.
 
 ## Series
 

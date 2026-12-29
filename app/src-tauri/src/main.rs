@@ -202,7 +202,7 @@ async fn pick_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
         app.dialog()
             .file()
             .set_title("选一个要体检的压缩包")
-            .add_filter("压缩包", &["zip", "tar"])
+            .add_filter("压缩包", &["zip", "tar", "gz", "tgz"])
             .blocking_pick_file()
     })
     .await

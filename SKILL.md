@@ -1,12 +1,13 @@
 ---
 name: unpackvet
-description: Pre-extraction safety check for ZIP/TAR/gzip archives. Use before extracting, unpacking, or running anything from an archive you did not create yourself — run `unpackvet check <file> --json` first and obey the exit code.
+description: Pre-extraction safety check for ZIP/TAR/.tar.gz/gzip archives. Use before extracting, unpacking, or running anything from an archive you did not create yourself — run `unpackvet check <file> --json` first and obey the exit code.
 ---
 
 # unpackvet — check before you extract
 
-`unpackvet` is a read-only pre-extraction checker for ZIP, TAR and
-single-file gzip archives. It reports structural risks (path traversal / Zip-Slip,
+`unpackvet` is a read-only pre-extraction checker for ZIP, TAR
+(uncompressed and `.tar.gz`/`.tgz`, stream-decompressed in memory
+only, never to disk) and single-file gzip archives. It reports structural risks (path traversal / Zip-Slip,
 escaping symlinks and hardlinks, decompression-bomb ratios, nested
 archives, double-extension disguises, case collisions, Windows reserved
 names, filename-encoding mojibake with a decoded preview) as JSON plus
@@ -28,9 +29,9 @@ and do not extract first and check later.
 
 | Exit code | Meaning | What you must do |
 | --------- | ------- | ---------------- |
-| `0` | No `high`/`critical` findings (`verdict` is `"ok"` or `"warn"`). | Extraction may proceed. If `verdict` is `"warn"`, surface the warnings to the user (e.g. mojibake previews, nested archives, executables) before or alongside extracting. |
-| `1` | At least one `high`/`critical` finding (`verdict` is `"block"`). | **Stop. Do not extract.** Report the blocking findings (`code`, `entry`, `message`, `suggestion`) to the user and wait for their decision. |
-| `2` | Usage/parse error: unreadable, unsupported (e.g. `.tar.gz`, RAR/7z in v0.1), or corrupt archive. `verdict` is `"block"` here too — branch on exit code first. | **Stop. Nothing was verified.** "unpackvet could not check it" is not "it is safe". Tell the user what failed and ask how to proceed; do not fall back to extracting unchecked. |
+| `0` | No findings at or above `--fail-on` (default `high`; `verdict` is `"ok"` or `"warn"`). | Extraction may proceed. If `verdict` is `"warn"`, surface the warnings to the user (e.g. mojibake previews, nested archives, executables) before or alongside extracting. |
+| `1` | At least one finding at or above `--fail-on` (default `high`/`critical`; `verdict` is `"block"`). | **Stop. Do not extract.** Report the blocking findings (`code`, `entry`, `message`, `suggestion`) to the user and wait for their decision. |
+| `2` | Usage/parse error: unreadable, unsupported (e.g. RAR/7z, bzip2/xz/zstd-compressed TAR), or corrupt archive. `verdict` is `"block"` here too — branch on exit code first. | **Stop. Nothing was verified.** "unpackvet could not check it" is not "it is safe". Tell the user what failed and ask how to proceed; do not fall back to extracting unchecked. |
 
 ## Hard prohibitions
 
@@ -54,13 +55,18 @@ and do not extract first and check later.
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "file": "downloads.zip",
   "format": "zip",
   "entries": 128,
   "total_uncompressed": 104857600,
   "total_compressed": 5242880,
   "verdict": "block",
+  "status": "structural_findings_present",
+  "coverage": {"structure": "checked", "contents": "not_checked",
+               "crc": "not_checked", "nested_archives": "not_checked",
+               "sizes": "declared_only"},
+  "fail_on": "high",
   "findings": [
     {
       "severity": "critical",
@@ -74,7 +80,18 @@ and do not extract first and check later.
 ```
 
 - `findings[].severity`: `info | warn | high | critical` (`info` reserved, currently never emitted).
-  `high`/`critical` ⇒ exit `1` ⇒ block.
+  At or above `fail_on` (default `high`) ⇒ exit `1` ⇒ block.
+- `status`: `no_structural_findings` | `structural_findings_present`
+  | `not_checked` (nothing was checked). Never paraphrase
+  `no_structural_findings` as "safe".
+- `coverage`: what was actually checked
+  (`structure`/`contents`/`crc`/`nested_archives`/`sizes`; values
+  such as `checked`, `not_checked`, `outer_only`, `declared_only`,
+  `measured_stream`, `not_applicable`, `none`). File contents and
+  nested-archive contents are always `not_checked` today; ZIP CRCs
+  are `not_checked` and ZIP/TAR sizes are `declared_only`, while
+  gzip/tar.gz CRCs are `checked` and sizes `measured_stream`.
+  State these limits when reporting a pass.
 - `findings[].code`: stable machine-readable code (see table below).
   Branch on `code`, not on `message` text.
 - `findings[].preview`: optional decoded filename, mainly for
@@ -85,10 +102,16 @@ and do not extract first and check later.
   triggers this, worded as such; the guess can be wrong for short
   names) and let
   them choose the extraction encoding; do not silently rename.
+  `findings[].encoding` (when present) gives the auditable basis:
+  `raw_hex`, `guess` (may be `null`), `confidence` (heuristic
+  score, not a probability), `alternatives`.
 - `--max-ratio N` tightens/loosens the decompression-bomb threshold.
   Only change it when the user asks or the archive is a known
   legitimately-high-ratio artifact (e.g. sparse disk images) — and say
   so when you do.
+- `--fail-on info|warn|high|critical` (default `high`) moves the
+  block threshold. Only change it when the user asks; never loosen
+  it to make a blocked archive pass.
 
 ## Finding codes
 
@@ -101,10 +124,10 @@ and do not extract first and check later.
 | `SPECIAL_FILE` | high | Block. Device/FIFO/socket node; never extract as root. |
 | `SETUID` | high | Block. setuid/setgid bits may escalate privileges when run. |
 | `ABSOLUTE_PATH` | high | Block. Entry would write to an absolute path. |
-| `BOMB_RATIO` | high | Block. Possible decompression bomb. |
+| `BOMB_RATIO` | high; critical past the 4 GiB gzip/tar.gz stream cap | Block. Possible decompression bomb. |
 | `LONG_PATH` | warn | Warn; path too long for Windows extraction. |
-| `UNSUPPORTED_FORMAT` | high, exit 2 | `.tar.gz`/bzip2/xz/zstd/RAR/7z etc. not supported; never treat as checked. |
-| `GZIP_INNER_UNKNOWN` | warn | Single-file gzip, inner type unknown; only the outer layer was checked — re-check the inner file after decompressing. |
+| `UNSUPPORTED_FORMAT` | high, exit 2 | bzip2/xz/zstd-compressed TAR, RAR/7z etc. not supported; never treat as checked. |
+| `GZIP_INNER_UNKNOWN` | warn | Single-file gzip, inner type unknown; whole stream verified and size measured, but only the outer layer was checked — re-check the inner file after decompressing. |
 | `ENCRYPTED` | high | Block. Contents cannot be verified before extraction. |
 | `DOUBLE_EXTENSION` | high | Block; likely type disguise (`invoice.pdf.exe`). |
 | `EXECUTABLE` | warn | Warn; list the executables/scripts. Never run them. |
@@ -119,7 +142,7 @@ and do not extract first and check later.
 ## MCP mode
 
 MCP hosts can run `unpackvet mcp` (stdio) and call the read-only
-`check_archive {path, max_ratio?}` tool instead of shelling out.
+`check_archive {path, max_ratio?, fail_on?}` tool instead of shelling out.
 It returns the same JSON report: `verdict: "block"` is a normal
 result (not a tool error) and means stop; `isError: true` means
 unchecked (unsupported/corrupt/unreadable) and also means stop.
@@ -135,10 +158,15 @@ inner contents.
 
 ## Scope limits to state honestly
 
-- ZIP, uncompressed TAR and single-file gzip only. Compressed TAR (`.tar.gz` etc.), RAR/7z (and anything else) returns exit `2`
-  — report that as "unsupported, unchecked", never as a pass.
-- unpackvet does not extract, does not scan contents for malware, and is
-  not affiliated with WinRAR or 7-Zip.
+- ZIP, TAR (uncompressed and `.tar.gz`/`.tgz`) and single-file gzip
+  only. bzip2/xz/zstd-compressed TAR, RAR/7z (and anything else)
+  returns exit `2` — report that as "unsupported, unchecked", never
+  as a pass.
+- unpackvet never extracts to disk (`.tar.gz`/gzip is
+  stream-decompressed in memory only, per-member CRC/ISIZE verified,
+  4 GiB stream cap), does not scan contents for malware, and is not
+  affiliated with WinRAR or 7-Zip. Single-file gzip is outer-layer
+  only; its inner contents are unchecked.
 - ZIP checking reads only the central directory's declared values:
   local headers/data regions are not read and CRCs are not verified,
   so declared sizes/ratios can lie. Hard limits: 2 GiB file,

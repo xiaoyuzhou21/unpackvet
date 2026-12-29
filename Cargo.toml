@@ -1,12 +1,12 @@
 [package]
 name = "unpackvet"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2021"
 license = "MIT"
-description = "Archive preflight checker: inspect ZIP/TAR before extraction, read-only"
+description = "Archive preflight checker: inspect ZIP/TAR/tar.gz before extraction, read-only"
 repository = "https://github.com/xiaoyuzhou21/unpackvet"
 readme = "README.md"
-keywords = ["archive", "zip", "tar", "security", "preflight"]
+keywords = ["archive", "zip", "tar", "gzip", "security"]
 categories = ["command-line-utilities"]
 rust-version = "1.74"
 

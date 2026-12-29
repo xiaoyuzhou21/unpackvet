@@ -2,8 +2,8 @@
 # 用法见 docs/pre-commit.md · Usage: docs/pre-commit.md
 - id: unpackvet-check
   name: unpackvet archive preflight（压缩包解压前体检）
-  description: Vet ZIP/TAR/gzip archives before they land in the repo (path traversal, zip bombs, disguised extensions, GBK mojibake). 提交前体检压缩包，高危发现让提交失败；只读，不解压。
+  description: Vet ZIP/TAR/tar.gz/gzip archives before they land in the repo (path traversal, zip bombs, disguised extensions, GBK mojibake). 提交前体检压缩包，高危发现让提交失败；只读，不解压。
   entry: hooks/unpackvet-check.sh
   language: script
-  files: \.(zip|tar|gz)$
+  files: \.(zip|tar|gz|tgz)$
   pass_filenames: true

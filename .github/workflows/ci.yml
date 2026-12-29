@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to (re)build assets for, e.g. v0.1.7"
+        description: "Existing release tag to (re)build assets for, e.g. v0.1.8"
         required: true
         type: string
 
@@ -348,9 +348,9 @@ jobs:
           cat > release-notes.md <<'EOF'
           ## 中文
 
-          **解压前先体检。** 只读检查 ZIP、未压缩 TAR 与单文件 gzip：路径穿越（Zip-Slip）、链接逃逸、解压炸弹比例、双扩展名伪装、RTLO 双向文本伪装、控制字符，以及没标 UTF-8 的老式编码文件名乱码（GBK/Big5/Shift_JIS/EUC-KR 推断，带解码预览）。约 624 KiB，JSON + 退出码供 agent/CI 做门禁。不是解压器、不是杀毒软件——**ok ≠ 安全**。
+          **解压前先体检。** 只读检查 ZIP、TAR、.tar.gz/.tgz 与单文件 gzip：路径穿越（Zip-Slip）、链接逃逸、解压炸弹比例、双扩展名伪装、RTLO 双向文本伪装、控制字符，以及没标 UTF-8 的老式编码文件名乱码（GBK/Big5/Shift_JIS/EUC-KR 推断，带解码预览）。约 676 KiB，JSON + 退出码供 agent/CI 做门禁。不是解压器、不是杀毒软件——**ok ≠ 安全**。
 
-          本版更新：老式文件名编码推断从只认 GBK 扩到 GBK/Big5/Shift_JIS/EUC-KR（finding 里报推测编码，预览按推测解码；推测是启发式的，短纯汉字名可能猜错）；合法 UTF-8 漏标与标了 UTF-8 却非法两种情况措辞改准。`.tar.gz` 仍诚实报不支持（退出码 2），不假装体检过。桌面 App 安装包与命令行版在同一个 Release（本页，dmg/setup.exe/deb/AppImage，未签名）。
+          本版更新：`.tar.gz`/`.tgz` 全量体检落地——手写 inflate 流式解压只在内存里过一遍（不落盘、不写文件），逐成员校验 CRC32/ISIZE，尾部垃圾与拼接的第二个归档拒绝放行，条目按 TAR 全量检查；单文件 gzip 改为整流校验+实测大小（伪造 ISIZE 现在报损坏）。JSON 新增 `status`/`coverage`/`fail_on` 与编码推断审计字段（`findings[].encoding`），新增 `--fail-on` 阈值（MCP 同步）；人类报告转义控制字符，不再把原始 ESC 吐进终端。桌面 App 安装包与命令行版在同一个 Release（本页，dmg/setup.exe/deb/AppImage，未签名）。
 
           ## 下载
 
@@ -367,19 +367,19 @@ jobs:
           | 离线演示页（中文默认，可切换 English） | `unpackvet-demo.html` |
           | 校验和 | `SHA256SUMS.txt` |
 
-          用 `sha256sum -c SHA256SUMS.txt` 校验下载（macOS：`shasum -a 256 -c SHA256SUMS.txt`），Linux/macOS 上再 `chmod +x` 二进制。也可以从源码构建：`git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`或 `cargo install unpackvet`（crates.io）。
+          用 `sha256sum -c SHA256SUMS.txt` 校验下载（macOS：`shasum -a 256 -c SHA256SUMS.txt`），Linux/macOS 上再 `chmod +x` 二进制。也可以从源码构建：`git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`或 `cargo install unpackvet`（crates.io，版本可能落后于本 Release）。
 
-          ZIP 检查只读中央目录、gzip 只读头尾的声明值；压缩 TAR（.tar.gz）/ RAR / 7z 会明确报不支持（退出码 2），绝不悄悄放行。详见 README「限制」。
+          ZIP 检查只读中央目录声明值、不验 CRC；tar.gz/单文件 gzip 整流校验 CRC/ISIZE 但内层文件内容不检查；RAR / 7z / bzip2/xz/zstd 压缩 tar 会明确报不支持（退出码 2），绝不悄悄放行。详见 README「限制」。
 
           ## English
 
-          **Vet an archive before you extract it.** Read-only pre-extraction checker for ZIP, uncompressed TAR and single-file gzip: path traversal (Zip-Slip), escaping symlinks/hardlinks, decompression-bomb ratios, double-extension disguises, RTLO filename spoofing, control characters, and legacy-encoding filename mojibake (GBK/Big5/Shift_JIS/EUC-KR guess) with a decoded preview. ~624 KiB, JSON + exit codes so agents/CI can gate on it. Not an extractor, not antivirus — **ok ≠ safe**.
+          **Vet an archive before you extract it.** Read-only pre-extraction checker for ZIP, TAR, .tar.gz/.tgz and single-file gzip: path traversal (Zip-Slip), escaping symlinks/hardlinks, decompression-bomb ratios, double-extension disguises, RTLO filename spoofing, control characters, and legacy-encoding filename mojibake (GBK/Big5/Shift_JIS/EUC-KR guess) with a decoded preview. ~676 KiB, JSON + exit codes so agents/CI can gate on it. Not an extractor, not antivirus — **ok ≠ safe**.
 
-          What's new: legacy filename-encoding guess widened from GBK-only to GBK/Big5/Shift_JIS/EUC-KR (the finding names the guessed encoding and the preview uses it; the guess is heuristic and can be wrong for short kanji/hanzi-only names); unflagged-but-valid UTF-8 and flagged-but-invalid UTF-8 are now worded accurately. `.tar.gz` stays honestly unsupported (exit 2), never pretended checked. Desktop app installers ship on this same release page (dmg/setup.exe/deb/AppImage, unsigned).
+          What's new: full `.tar.gz`/`.tgz` vetting — a hand-written inflate streams the archive through memory only (never written to disk), verifies CRC32/ISIZE per gzip member, rejects trailing garbage and glued-on second archives, and vets entries as TAR; single-file gzip is now whole-stream verified with measured size (a forged ISIZE now reports corruption). JSON gains `status`/`coverage`/`fail_on` plus auditable encoding-guess fields (`findings[].encoding`); new `--fail-on` threshold (also in MCP); the human report escapes control characters instead of emitting raw ESC to your terminal. Desktop app installers ship on this same release page (dmg/setup.exe/deb/AppImage, unsigned).
 
-          Downloads: see the table above （下载）. Verify with `sha256sum -c SHA256SUMS.txt`, then `chmod +x` the binary on Linux/macOS. Or build from source: `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked` or `cargo install unpackvet` from crates.io.
+          Downloads: see the table above （下载）. Verify with `sha256sum -c SHA256SUMS.txt`, then `chmod +x` the binary on Linux/macOS. Or build from source: `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked` or `cargo install unpackvet` from crates.io (may lag this release).
 
-          ZIP checking reads only central-directory and gzip only header/trailer declared values; compressed TAR (.tar.gz) / RAR / 7z are reported as unsupported (exit 2), never silently passed. See README Limitations.
+          ZIP checking reads only central-directory declared values and does not verify CRC; tar.gz/single-file gzip streams are CRC/ISIZE-verified but inner file contents are not inspected; RAR / 7z / bzip2/xz/zstd-compressed tar are reported as unsupported (exit 2), never silently passed. See README Limitations.
 
           Companion tools / 同系列工具：[pipefit](https://github.com/xiaoyuzhou21/pipefit) · [allowvet](https://github.com/xiaoyuzhou21/allowvet) · [svgvet](https://github.com/xiaoyuzhou21/svgvet) · [sendvet](https://github.com/xiaoyuzhou21/sendvet) · [enclofit](https://github.com/xiaoyuzhou21/enclofit)
           EOF
