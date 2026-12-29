@@ -66,9 +66,9 @@ jobs:
   # release binaries still get the strict smoke test in build-release,
   # and this job is skipped on backfill dispatch to save queue slots.
   test-macos:
-    name: test (macos-15)
+    name: test (macos-14)
     if: github.event_name != 'workflow_dispatch'
-    runs-on: macos-15
+    runs-on: macos-14
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -96,7 +96,7 @@ jobs:
             target: aarch64-unknown-linux-gnu
             binary: unpackvet
             asset: unpackvet-linux-arm64
-          - os: macos-15
+          - os: macos-14
             target: aarch64-apple-darwin
             binary: unpackvet
             asset: unpackvet-macos-arm64
@@ -274,7 +274,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-14
             label: macOS (Apple Silicon)
             bundles: app,dmg
           - os: windows-latest
