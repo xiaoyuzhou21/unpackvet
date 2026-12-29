@@ -1,7 +1,10 @@
-//! unpackvet — 解压前体检（Archive preflight）
+//! unpackvet — 解压前体检 + 受控安全解压（Archive preflight & safe extract）
 //!
-//! 只读检查 ZIP / TAR / tar.gz 压缩包，在解压之前发现路径穿越、链接、
-//! 解压炸弹、文件名乱码等问题。永不解压、永不写文件。
+//! `check`（默认行为）只读检查 ZIP / TAR / tar.gz 压缩包，在解压之前发现
+//! 路径穿越、链接、解压炸弹、文件名乱码等问题，并递归体检嵌套压缩包；
+//! check 永不解压落盘、永不写文件。`extract` 是显式 opt-in 的受控解压：
+//! 同一文件句柄单次读入、先体检后解压，拒绝穿越/绝对路径/链接恢复/
+//! 设备/FIFO/setuid，限文件数/总大小/单文件/路径深度，失败清理已写文件。
 //!
 //! Interface language: explicit `--lang zh|en` wins (any position);
 //! otherwise the locale decides (`LC_ALL` > `LC_MESSAGES` > `LANG`,
@@ -13,6 +16,7 @@
 //! 与 DEFLATE (RFC 1951) 格式的公开结构描述。tar.gz 流式解压只在内存里
 //! 过一遍喂给 tar 解析器（不落盘、不写文件），CRC/ISIZE 逐成员校验。
 
+mod extract;
 mod inflate;
 mod json;
 mod mcp;
@@ -20,6 +24,7 @@ mod mcp;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -141,6 +146,9 @@ impl Severity {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Policy {
     Default,
+    /// Strictest preset: any warning blocks, tight ratio, and (for
+    /// `extract`) tight limits plus executable-bit stripping.
+    Strict,
     StrictCi,
     Windows,
     Linux,
@@ -152,6 +160,7 @@ impl Policy {
     pub(crate) fn parse(v: &str) -> Option<Policy> {
         match v.to_ascii_lowercase().as_str() {
             "default" => Some(Policy::Default),
+            "strict" => Some(Policy::Strict),
             "strict-ci" => Some(Policy::StrictCi),
             "windows" => Some(Policy::Windows),
             "linux" => Some(Policy::Linux),
@@ -163,6 +172,7 @@ impl Policy {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Policy::Default => "default",
+            Policy::Strict => "strict",
             Policy::StrictCi => "strict-ci",
             Policy::Windows => "windows",
             Policy::Linux => "linux",
@@ -172,13 +182,13 @@ impl Policy {
     }
     pub(crate) fn fail_on(self) -> Severity {
         match self {
-            Policy::StrictCi | Policy::Agent | Policy::Release => Severity::Warn,
+            Policy::Strict | Policy::StrictCi | Policy::Agent | Policy::Release => Severity::Warn,
             _ => Severity::High,
         }
     }
     pub(crate) fn max_ratio(self) -> f64 {
         match self {
-            Policy::StrictCi | Policy::Agent => 50.0,
+            Policy::Strict | Policy::StrictCi | Policy::Agent => 50.0,
             Policy::Release => 20.0,
             _ => DEFAULT_MAX_RATIO,
         }
@@ -189,10 +199,24 @@ impl Policy {
     /// warnings to info so they do not warn on a Linux gate.
     fn adjust(self, code: &str, sev: Severity) -> Severity {
         let escalate: &[&str] = match self {
+            Policy::Strict => &[
+                "NESTED_ARCHIVE",
+                "NESTED_LIMIT",
+                "GZIP_INNER_UNKNOWN",
+                "ENCODING_LEGACY",
+                "EXECUTABLE",
+                "ENCRYPTED",
+                "DUPLICATE_ENTRY",
+                "CASE_COLLISION",
+                "WINDOWS_RESERVED",
+                "LONG_PATH",
+                "UNSUPPORTED_ENTRY",
+            ],
             Policy::Windows => &["WINDOWS_RESERVED", "LONG_PATH", "CASE_COLLISION"],
             Policy::Linux => &["SYMLINK", "HARDLINK"],
             Policy::Agent => &[
                 "NESTED_ARCHIVE",
+                "NESTED_LIMIT",
                 "GZIP_INNER_UNKNOWN",
                 "ENCODING_LEGACY",
                 "EXECUTABLE",
@@ -203,6 +227,7 @@ impl Policy {
                 "CASE_COLLISION",
                 "ENCODING_LEGACY",
                 "NESTED_ARCHIVE",
+                "NESTED_LIMIT",
                 "GZIP_INNER_UNKNOWN",
             ],
             _ => &[],
@@ -214,6 +239,12 @@ impl Policy {
             && matches!(code, "WINDOWS_RESERVED" | "LONG_PATH")
             && sev == Severity::Warn
         {
+            return Severity::Info;
+        }
+        // Case collisions only bite on case-insensitive filesystems;
+        // the linux preset treats them as informational (extract
+        // --policy linux likewise allows case-differing entries).
+        if self == Policy::Linux && code == "CASE_COLLISION" {
             return Severity::Info;
         }
         sev
@@ -279,6 +310,20 @@ struct Entry {
     encrypted: bool,
     compressed: u64,
     uncompressed: u64,
+    /// Unix mode bits (ZIP external attrs / TAR mode field); 0 if absent.
+    mode: u64,
+    /// Regular file (not dir/link/special/unknown type).
+    is_regular: bool,
+    /// ZIP central-directory facts for nested reading / extraction.
+    zip_method: u16,
+    zip_crc: u32,
+    zip_flags: u16,
+    zip_local_offset: u64,
+    /// Captured body for nested-archive recursion (TAR/tar.gz/gzip
+    /// entries whose name looks like an archive, size-capped).
+    captured_body: Option<Vec<u8>>,
+    /// Why a nested-looking body was not captured (too_large|budget).
+    body_unavailable: Option<&'static str>,
 }
 
 /// What was actually checked, so `ok` cannot be misread as "safe
@@ -336,6 +381,43 @@ fn coverage_for(format: &str) -> Coverage {
     }
 }
 
+/// Recursive nested-archive checking options (check + extract gate).
+/// Default on: depth 3 nested levels, each nested archive body at
+/// most 64 MiB, 256 MiB total inspected, at most 128 nested
+/// archives — a recursion bomb hits the budget and is reported
+/// unchecked (NESTED_LIMIT), never silently passed.
+#[derive(Clone, Copy)]
+pub(crate) struct NestedOpts {
+    pub enabled: bool,
+    pub max_depth: u32,
+}
+impl Default for NestedOpts {
+    fn default() -> Self {
+        NestedOpts {
+            enabled: true,
+            max_depth: 3,
+        }
+    }
+}
+pub(crate) const NESTED_PER_ARCHIVE_CAP: u64 = 64 * 1024 * 1024;
+pub(crate) const NESTED_TOTAL_BUDGET: u64 = 256 * 1024 * 1024;
+pub(crate) const NESTED_MAX_ARCHIVES: u32 = 128;
+/// Memory bound for bodies captured while streaming tar/tar.gz.
+pub(crate) const NESTED_CAPTURE_BUDGET: usize = 128 * 1024 * 1024;
+
+pub(crate) struct NestedBudget {
+    remaining_bytes: u64,
+    remaining_archives: u32,
+}
+impl NestedBudget {
+    pub(crate) fn new() -> Self {
+        NestedBudget {
+            remaining_bytes: NESTED_TOTAL_BUDGET,
+            remaining_archives: NESTED_MAX_ARCHIVES,
+        }
+    }
+}
+
 pub(crate) struct Report {
     file: String,
     format: &'static str, // zip | tar | tar.gz | gzip | unsupported | unknown
@@ -350,6 +432,9 @@ pub(crate) struct Report {
     /// high; --fail-on / MCP fail_on may move it.
     fail_on: Severity,
     policy: &'static str,
+    /// Nested archives recursively checked / left unchecked.
+    nested_checked: u64,
+    nested_unchecked: u64,
 }
 
 impl Report {
@@ -376,7 +461,7 @@ impl Report {
     fn status(&self) -> &'static str {
         if self.exit_override.is_some() || matches!(self.format, "unsupported" | "unknown") {
             "not_checked"
-        } else if self.findings.is_empty() {
+        } else if self.findings.iter().all(|f| f.severity == Severity::Info) {
             "no_structural_findings"
         } else {
             "structural_findings_present"
@@ -399,10 +484,11 @@ impl Report {
 // ---------------------------------------------------------------------------
 
 const HELP_ZH: &str = "\
-unpackvet — 解压前体检（Archive preflight）
+unpackvet — 解压前体检 + 受控安全解压（Archive preflight & safe extract）
 
 用法:
-  unpackvet check <文件> [--json|--sarif] [--policy 预设] [--max-ratio N] [--fail-on 级别] [--lang zh|en]
+  unpackvet check <文件> [--json|--sarif] [--policy 预设] [--max-ratio N] [--fail-on 级别] [--no-nested] [--nested-depth N] [--lang zh|en]
+  unpackvet extract <文件> --to <目录> [--policy strict] [--overwrite] [--json] [--max-files N] [--max-total-size 大小] [--max-file-size 大小] [--max-depth N] [--no-nested] [--lang zh|en]
   unpackvet mcp [--lang zh|en]   MCP 服务器（stdio，只读工具 check_archive）
   unpackvet --help [--lang zh|en]
   unpackvet --version
@@ -412,43 +498,70 @@ unpackvet — 解压前体检（Archive preflight）
   未指定时跟随 locale（LC_ALL > LC_MESSAGES > LANG，首个非空值含 zh
   为中文，否则英文）。JSON 字段名始终为英文，值随语言。
 
-说明:
-  在解压之前只读检查 ZIP / TAR / .tar.gz / 单文件 gzip，永不解压落盘、永不写文件。
-  .tar.gz 流式解压只在内存里过一遍（不落盘），逐成员校验 CRC/ISIZE 后
-  按 TAR 全量体检条目；单文件 gzip 同样整流校验后只体检外层。
+check（默认，只读）:
+  在解压之前只读检查 ZIP / TAR / .tar.gz / 单文件 gzip，永不解压落盘、
+  永不写文件。.tar.gz 流式解压只在内存里过一遍（不落盘），逐成员校验
+  CRC/ISIZE 后按 TAR 全量体检条目；单文件 gzip 同样整流校验。
+  嵌套压缩包默认递归体检（深度 3 层、单包 64 MiB、总量 256 MiB、
+  最多 128 个，超限报 NESTED_LIMIT 未查；--no-nested 关闭），
+  内层问题以「外层!内层路径」报告。
   检查项: 路径穿越、绝对路径、符号/硬链接、链接写穿、设备/FIFO 等
-  特殊文件、setuid/setgid、解压炸弹比例、嵌套包、
-  双扩展名伪装、双向文本伪装、控制字符、大小写冲突、
-  Windows 保留名/超长路径、重复条目、加密条目、老式编码文件名乱码（GBK/Big5/Shift_JIS/EUC-KR 推断预览）。
+  特殊文件、setuid/setgid、解压炸弹比例、嵌套包、双扩展名伪装、
+  双向文本伪装、控制字符、大小写冲突、Windows 保留名/超长路径、
+  重复条目、加密条目、老式编码文件名乱码（GBK/Big5/Shift_JIS/EUC-KR 推断预览）。
+
+extract（显式 opt-in，受控安全解压）:
+  自己先体检（同 check，含嵌套递归）再解压。同一文件句柄单次读入，
+  体检与解压用同一份字节，报告 SHA-256，解压后复读句柄校验哈希；
+  解压期间原地篡改会被发现并清理已写文件。
+  硬拒绝（任何策略/--fail-on 都不能放行）: 路径穿越、绝对路径、
+  符号/硬链接恢复、设备/FIFO/socket、setuid/setgid、加密条目、
+  未知条目类型、包内重名。限条目数/总大小/单文件/路径深度
+  （声明值预检 + 实际字节写入时强制）。不覆盖已有文件
+  （--overwrite 才覆盖；符号链接目标/父目录永远拒绝）。
+  ZIP 只支持 stored/deflate 且逐条校验 CRC32；失败清理本次已写
+  文件与新建目录（--overwrite 已替换的原文件无法恢复，会明说）。
+  推荐: unpackvet extract 包.zip --to ./out --policy strict
 
 选项:
   --json          输出 JSON（给脚本/agent 用）
-  --sarif         输出 SARIF 2.1.0（给 GitHub code scanning 等用）
-  --format 格式   human|json|sarif（与 --json/--sarif 等价）
-  --policy 预设   策略预设：default|strict-ci|windows|linux|agent|release
-                  （打包门禁阈值/膨胀比/个别发现级别；显式 --fail-on/
-                  --max-ratio 优先于预设）
-  --max-ratio N   解压膨胀比上限，超过视为疑似解压炸弹（默认随预设，default 为 100）
-  --fail-on 级别  达到该级别即未通过/退出码 1：info|warn|high|critical（默认随预设，default 为 high）
+  --sarif         输出 SARIF 2.1.0（仅 check，给 GitHub code scanning 等用）
+  --format 格式   human|json|sarif（与 --json/--sarif 等价，仅 check）
+  --policy 预设   策略预设：default|strict|strict-ci|windows|linux|agent|release
+                  （打包门禁阈值/膨胀比/个别发现级别；strict 最严：
+                  警告即拦截，extract 限额更紧且剥可执行位；
+                  显式 --fail-on/--max-ratio 优先于预设）
+  --max-ratio N   解压膨胀比上限，超过视为疑似解压炸弹（默认随预设，default 为 100，strict 为 50）
+  --fail-on 级别  达到该级别即未通过/退出码 1：info|warn|high|critical（默认随预设，default 为 high，strict 为 warn）
+  --no-nested     关闭嵌套压缩包递归体检（内层只报警告未查）
+  --nested-depth N 嵌套递归深度上限 0-10（默认 3）
+  --to 目录       extract 目标目录（必须显式指定，不默认当前目录）
+  --overwrite     extract 允许覆盖已有普通文件（符号链接仍拒绝）
+  --max-files N   extract 条目数上限（默认随预设：strict/agent 10000，default 100000）
+  --max-total-size 大小  extract 解压总大小上限，如 512MiB（默认 strict 512MiB，default 2GiB）
+  --max-file-size 大小   extract 单文件上限（默认 strict 256MiB，default 1GiB）
+  --max-depth N   extract 路径深度上限（默认 strict 16，default 32）
   --lang zh|en    界面语言（默认跟随 locale）
 
 严重程度: 严重 critical > 高 high > 警告 warn > 提示 info。
-结论: 通过（ok）/ 警告（warn）/ 未通过（block）。ok 不等于安全。
+结论: 通过（ok）/ 警告（warn）/ 未通过（block）。ok 不等于安全：
+文件内容不扫描恶意软件，extract 也不是杀毒软件。
 
 退出码:
-  0  通过或只有警告（没有高/严重项）
-  1  未通过：有高/严重项，建议不要解压
-  2  用法错误、文件无法解析或格式不支持
+  0  check 通过或只有警告；extract 已解压
+  1  check 未通过（有达到 --fail-on 的问题）；extract 拒绝解压（没写任何文件）
+  2  用法错误、文件无法解析、格式不支持；extract 失败（已清理本次写入）
 
-支持: ZIP、未压缩 TAR、.tar.gz/.tgz（内存流式解压体检，不落盘）、单文件 gzip。
-不支持: RAR、7z、bzip2/xz/zstd 压缩 tar（会明确报 UNSUPPORTED_FORMAT，不假装支持）
+支持: ZIP、未压缩 TAR、.tar.gz/.tgz、单文件 gzip（check 与 extract 均可）。
+不支持: RAR、7z、bzip2/xz/zstd 压缩 tar（明确报 UNSUPPORTED_FORMAT，不假装支持）
 ";
 
 const HELP_EN: &str = "\
-unpackvet — vet an archive before you extract it (archive preflight)
+unpackvet — vet an archive before you extract it, or extract it under control
 
 USAGE:
-  unpackvet check <file> [--json|--sarif] [--policy PRESET] [--max-ratio N] [--fail-on LEVEL] [--lang zh|en]
+  unpackvet check <file> [--json|--sarif] [--policy PRESET] [--max-ratio N] [--fail-on LEVEL] [--no-nested] [--nested-depth N] [--lang zh|en]
+  unpackvet extract <file> --to <dir> [--policy strict] [--overwrite] [--json] [--max-files N] [--max-total-size SIZE] [--max-file-size SIZE] [--max-depth N] [--no-nested] [--lang zh|en]
   unpackvet mcp [--lang zh|en]   MCP server over stdio (read-only tool: check_archive)
   unpackvet --help [--lang zh|en]
   unpackvet --version
@@ -459,48 +572,89 @@ LANGUAGE:
   non-empty value; containing zh means Chinese, otherwise English).
   JSON field names always stay English; values follow the language.
 
-ABOUT:
+CHECK (default, read-only):
   Read-only check of ZIP / TAR / .tar.gz / single-file gzip before
-  extraction. Never extracts to disk, never writes files. A .tar.gz is
-  stream-decompressed in memory only (CRC/ISIZE verified per member)
-  and its entries are vetted as TAR; a single-file gzip is likewise
-  fully stream-verified, then only its outer layer is vetted. Checks: path traversal, absolute
-  paths, symlinks/hardlinks, write-through-link entries, device/FIFO
-  special files, setuid/setgid bits, decompression-bomb ratios, nested
-  archives, double-extension disguises, bidirectional-text spoofing,
-  control characters, case collisions, Windows reserved names and
-  over-long paths, duplicate entries, encrypted entries, and legacy
-  legacy-encoding (GBK/Big5/Shift_JIS/EUC-KR) filename mojibake
-  with a decoded preview.
+  extraction. Never extracts to disk, never writes files. A .tar.gz
+  is stream-decompressed in memory only (CRC/ISIZE verified per
+  member) and its entries are vetted as TAR; a single-file gzip is
+  likewise fully stream-verified. Nested archives are checked
+  recursively by default (depth 3, 64 MiB per archive, 256 MiB
+  total, at most 128 archives; over-limit inners are reported
+  NESTED_LIMIT unchecked; --no-nested turns recursion off), with
+  inner findings reported as outer!inner paths. Checks: path
+  traversal, absolute paths, symlinks/hardlinks, write-through-link
+  entries, device/FIFO special files, setuid/setgid bits,
+  decompression-bomb ratios, nested archives, double-extension
+  disguises, bidirectional-text spoofing, control characters, case
+  collisions, Windows reserved names and over-long paths, duplicate
+  entries, encrypted entries, and legacy-encoding
+  (GBK/Big5/Shift_JIS/EUC-KR) filename mojibake with a preview.
+
+EXTRACT (explicit opt-in, controlled safe extraction):
+  Vets the archive itself first (same rules as check, nested
+  recursion included), then extracts. The archive is read once
+  through one handle; checking and extraction use the identical
+  bytes, the SHA-256 is reported, and the handle is re-read after
+  writing to verify the hash — in-place tampering mid-extraction
+  is detected and extracted files are removed.
+  Hard refusals (no policy or --fail-on can waive them): path
+  traversal, absolute paths, symlink/hardlink restoration,
+  device/FIFO/socket entries, setuid/setgid, encrypted entries,
+  unknown entry types, duplicate paths. Limits on entry count,
+  total bytes, per-file bytes and path depth (declared sizes
+  pre-checked, actual bytes enforced while writing). Existing
+  files are not overwritten unless --overwrite; symlinked targets
+  or parents are always refused. ZIP is stored/deflate only with
+  per-entry CRC32 verification. On failure, files/directories this
+  run created are removed (originals replaced under --overwrite
+  cannot be restored and are named in the report).
+  Recommended: unpackvet extract archive.zip --to ./out --policy strict
 
 OPTIONS:
   --json          Emit JSON (for scripts/agents)
-  --sarif         Emit SARIF 2.1.0 (for GitHub code scanning etc.)
-  --format FMT    human|json|sarif (same as --json/--sarif)
-  --policy PRESET Policy preset: default|strict-ci|windows|linux|
-                  agent|release (bundles gate threshold, ratio
-                  ceiling and per-code severity adjustments;
+  --sarif         Emit SARIF 2.1.0 (check only; GitHub code scanning etc.)
+  --format FMT    human|json|sarif (same as --json/--sarif; check only)
+  --policy PRESET Policy preset: default|strict|strict-ci|windows|
+                  linux|agent|release (bundles gate threshold, ratio
+                  ceiling and per-code severity adjustments; strict
+                  is the strictest: warnings block, extract limits
+                  are tighter and executable bits are stripped;
                   explicit --fail-on/--max-ratio win over the preset)
-  --max-ratio N   Decompression-ratio ceiling; above it an entry or
-                  archive looks like a decompression bomb
-                  (default follows the preset; 100 for default)
+  --max-ratio N   Decompression-ratio ceiling (default follows the
+                  preset; 100 for default, 50 for strict)
   --fail-on LEVEL Fail (exit 1) at or above this severity:
                   info|warn|high|critical (default follows the
-                  preset; high for default)
+                  preset; high for default, warn for strict)
+  --no-nested     Turn off recursive nested-archive checking
+                  (inners are reported as unchecked warnings)
+  --nested-depth N Nested recursion depth limit 0-10 (default 3)
+  --to DIR        Extract destination (required, explicit; never
+                  defaults to the current directory)
+  --overwrite     Extract may replace existing regular files
+                  (symlinks are still refused)
+  --max-files N   Extract entry-count limit (preset default:
+                  strict/agent 10000, default 100000)
+  --max-total-size SIZE  Extract total-size limit, e.g. 512MiB
+                  (strict 512MiB, default 2GiB)
+  --max-file-size SIZE   Extract per-file limit (strict 256MiB,
+                  default 1GiB)
+  --max-depth N   Extract path-depth limit (strict 16, default 32)
   --lang zh|en    Interface language (default: follow the locale)
 
 SEVERITY: critical > high > warn > info.
-Verdict: ok (pass) / warn / block. ok does not mean safe.
+Verdict: ok (pass) / warn / block. ok does not mean safe: file
+contents are not scanned for malware, and extract is not antivirus.
 
 EXIT CODES:
-  0  Pass, or warnings only (no high/critical findings)
-  1  Blocked: high/critical findings present; do not extract
-  2  Usage error, unparseable file, or unsupported format
+  0  Check passed or warnings only; extract succeeded
+  1  Check blocked (findings at/above --fail-on); extract refused
+     (nothing was written)
+  2  Usage error, unparseable file, or unsupported format; extract
+     failed (this run's writes were cleaned up)
 
-Supported: ZIP, uncompressed TAR, .tar.gz/.tgz (in-memory streaming
-check, never written to disk), single-file gzip. Not supported: RAR,
-7z, bzip2/xz/zstd-compressed tar (reported explicitly as
-UNSUPPORTED_FORMAT, never pretended checked).
+Supported: ZIP, uncompressed TAR, .tar.gz/.tgz, single-file gzip
+(check and extract). Not supported: RAR, 7z, bzip2/xz/zstd-compressed
+tar (reported explicitly as UNSUPPORTED_FORMAT, never pretended checked).
 ";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -517,10 +671,12 @@ struct Opts {
     fail_on: Option<Severity>,
     policy: Policy,
     lang: Lang,
+    nested: NestedOpts,
 }
 
 enum Cli {
     Run(Opts),
+    Extract(extract::ExtractOpts),
     Mcp(Lang),
     Help(Lang),
     Version,
@@ -597,6 +753,7 @@ fn parse_cli(args: &[String]) -> Cli {
             }
         }
         "check" => {}
+        "extract" => return extract::parse_extract_cli(&args[1..], lang),
         other => {
             return Cli::Error(
                 if lang.is_zh() {
@@ -613,6 +770,7 @@ fn parse_cli(args: &[String]) -> Cli {
     let mut max_ratio: Option<f64> = None;
     let mut fail_on: Option<Severity> = None;
     let mut policy = Policy::Default;
+    let mut nested = NestedOpts::default();
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -682,12 +840,47 @@ fn parse_cli(args: &[String]) -> Cli {
                 i += 1;
                 match args.get(i).and_then(|v| Policy::parse(v)) {
                     Some(v) => policy = v,
+                    None => return Cli::Error(
+                        pick(
+                            lang,
+                            "--policy 只接受 default|strict|strict-ci|windows|linux|agent|release",
+                            "--policy expects default|strict|strict-ci|windows|linux|agent|release",
+                        )
+                        .into(),
+                        lang,
+                    ),
+                }
+            }
+            s if s.starts_with("--policy=") => {
+                match Policy::parse(&s["--policy=".len()..]) {
+                    Some(v) => policy = v,
+                    None => return Cli::Error(
+                        pick(
+                            lang,
+                            "--policy 只接受 default|strict|strict-ci|windows|linux|agent|release",
+                            "--policy expects default|strict|strict-ci|windows|linux|agent|release",
+                        )
+                        .into(),
+                        lang,
+                    ),
+                }
+            }
+            "--no-nested" => nested.enabled = false,
+            "--nested" => nested.enabled = true,
+            "--nested-depth" => {
+                i += 1;
+                match args
+                    .get(i)
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .filter(|n| *n <= 10)
+                {
+                    Some(n) => nested.max_depth = n,
                     None => {
                         return Cli::Error(
                             pick(
                                 lang,
-                                "--policy 只接受 default|strict-ci|windows|linux|agent|release",
-                                "--policy expects default|strict-ci|windows|linux|agent|release",
+                                "--nested-depth 只接受 0-10 的整数",
+                                "--nested-depth expects an integer 0-10",
                             )
                             .into(),
                             lang,
@@ -695,20 +888,26 @@ fn parse_cli(args: &[String]) -> Cli {
                     }
                 }
             }
-            s if s.starts_with("--policy=") => match Policy::parse(&s["--policy=".len()..]) {
-                Some(v) => policy = v,
-                None => {
-                    return Cli::Error(
-                        pick(
+            s if s.starts_with("--nested-depth=") => {
+                match s["--nested-depth=".len()..]
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n <= 10)
+                {
+                    Some(n) => nested.max_depth = n,
+                    None => {
+                        return Cli::Error(
+                            pick(
+                                lang,
+                                "--nested-depth 只接受 0-10 的整数",
+                                "--nested-depth expects an integer 0-10",
+                            )
+                            .into(),
                             lang,
-                            "--policy 只接受 default|strict-ci|windows|linux|agent|release",
-                            "--policy expects default|strict-ci|windows|linux|agent|release",
                         )
-                        .into(),
-                        lang,
-                    )
+                    }
                 }
-            },
+            }
             "--help" | "-h" => return Cli::Help(lang),
             "--max-ratio" => {
                 i += 1;
@@ -814,6 +1013,7 @@ fn parse_cli(args: &[String]) -> Cli {
             fail_on,
             policy,
             lang,
+            nested,
         }),
         None => Cli::Error(
             pick(
@@ -847,13 +1047,14 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
         Cli::Run(opts) => ExitCode::from(run(&opts)),
+        Cli::Extract(opts) => ExitCode::from(extract::run_extract(&opts)),
         Cli::Mcp(lang) => ExitCode::from(mcp::serve(lang)),
     }
 }
 
 fn run(opts: &Opts) -> u8 {
     let max_ratio = opts.max_ratio.unwrap_or_else(|| opts.policy.max_ratio());
-    match check_path(&opts.file, max_ratio, opts.lang) {
+    match check_path_opts(&opts.file, max_ratio, opts.lang, opts.nested) {
         Ok(mut report) => {
             report.apply_policy(opts.policy, opts.fail_on);
             match opts.format {
@@ -871,9 +1072,33 @@ fn run(opts: &Opts) -> u8 {
 /// it. `Err(msg)` is the CLI exit-2 class (unreadable / empty /
 /// unparseable); an unsupported format is `Ok(report)` whose
 /// `exit_code()` is 2, exactly as the CLI reports it.
-pub(crate) fn check_path(file: &str, max_ratio: f64, lang: Lang) -> Result<Report, String> {
+pub(crate) fn check_path_opts(
+    file: &str,
+    max_ratio: f64,
+    lang: Lang,
+    nested: NestedOpts,
+) -> Result<Report, String> {
+    let (_handle, data) = read_archive_once(file, lang)?;
+    let mut budget = NestedBudget::new();
+    Ok(inspect_full(file, &data, max_ratio, lang, nested, 0, &mut budget)?.0)
+}
+
+/// Open the archive once and read it fully through that one handle.
+/// `extract` keeps the handle and re-reads through it after writing
+/// to prove the bytes it extracted are the bytes it checked (an
+/// in-place modification mid-extraction changes the hash; a rename
+/// replacement cannot affect the already-open handle or the bytes
+/// in memory). Returns (handle, bytes).
+pub(crate) fn read_archive_once(file: &str, lang: Lang) -> Result<(fs::File, Vec<u8>), String> {
     let path = Path::new(file);
-    let meta = fs::metadata(path).map_err(|e| {
+    let mut handle = fs::File::open(path).map_err(|e| {
+        if lang.is_zh() {
+            format!("打不开这个文件: {e}")
+        } else {
+            format!("cannot open this file: {e}")
+        }
+    })?;
+    let meta = handle.metadata().map_err(|e| {
         if lang.is_zh() {
             format!("打不开这个文件: {e}")
         } else {
@@ -886,23 +1111,36 @@ pub(crate) fn check_path(file: &str, max_ratio: f64, lang: Lang) -> Result<Repor
     if meta.len() > MAX_FILE_BYTES {
         return Err(if lang.is_zh() {
             format!(
-                "文件太大（{}），unpackvet 只检查 2 GiB 以内的包",
+                "文件太大（{}），unpackvet 只处理 2 GiB 以内的包",
                 human_size(meta.len())
             )
         } else {
             format!(
-                "file too large ({}); unpackvet only checks archives up to 2 GiB",
+                "file too large ({}); unpackvet only handles archives up to 2 GiB",
                 human_size(meta.len())
             )
         });
     }
-    let data = fs::read(path).map_err(|e| {
-        if lang.is_zh() {
-            format!("读不了这个文件: {e}")
-        } else {
-            format!("cannot read this file: {e}")
-        }
-    })?;
+    let mut data = Vec::with_capacity(meta.len() as usize);
+    handle
+        .by_ref()
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| {
+            if lang.is_zh() {
+                format!("读不了这个文件: {e}")
+            } else {
+                format!("cannot read this file: {e}")
+            }
+        })?;
+    if data.len() as u64 > MAX_FILE_BYTES {
+        return Err(pick(
+            lang,
+            "文件太大，unpackvet 只处理 2 GiB 以内的包",
+            "file too large; unpackvet only handles archives up to 2 GiB",
+        )
+        .into());
+    }
     if data.is_empty() {
         return Err(pick(
             lang,
@@ -911,7 +1149,19 @@ pub(crate) fn check_path(file: &str, max_ratio: f64, lang: Lang) -> Result<Repor
         )
         .into());
     }
-    inspect(file, &data, max_ratio, lang)
+    Ok((handle, data))
+}
+
+/// Re-read through the same handle (for the extract TOCTOU check).
+pub(crate) fn reread_handle(handle: &mut fs::File) -> Result<Vec<u8>, String> {
+    handle.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    let mut data = Vec::new();
+    handle
+        .by_ref()
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    Ok(data)
 }
 
 /// Exit-2 JSON payload (CLI `--json` and MCP `isError` share it):
@@ -928,6 +1178,8 @@ pub(crate) fn error_report_json(file: &str, msg: &str, policy: Policy) -> String
         coverage: coverage_for("unknown"),
         fail_on: policy.fail_on(),
         policy: policy.as_str(),
+        nested_checked: 0,
+        nested_unchecked: 0,
     };
     let mut s = report_json(&report);
     s = s.replace("\"verdict\":\"ok\"", "\"verdict\":\"block\"");
@@ -972,12 +1224,23 @@ fn parse_error(opts: &Opts, msg: &str) -> u8 {
 // 格式识别
 // ---------------------------------------------------------------------------
 
-fn inspect(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<Report, String> {
+/// Full inspection returning the parsed entries too (extract needs
+/// them; nested recursion needs their bodies). `depth` is the
+/// nesting level of this archive (0 = the file the user named).
+pub(crate) fn inspect_full(
+    file: &str,
+    data: &[u8],
+    max_ratio: f64,
+    lang: Lang,
+    nested: NestedOpts,
+    depth: u32,
+    budget: &mut NestedBudget,
+) -> Result<(Report, Vec<Entry>), String> {
     if data.starts_with(&[0x1f, 0x8b]) {
-        return inspect_gzip(file, data, max_ratio, lang);
+        return inspect_gzip(file, data, max_ratio, lang, nested, depth, budget);
     }
     if let Some((kind_zh, kind_en)) = unsupported_kind(data, file) {
-        return Ok(Report {
+        return Ok((Report {
             file: file.to_string(),
             format: "unsupported",
             entries: 0,
@@ -1004,22 +1267,47 @@ fn inspect(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<Report
             coverage: coverage_for("unsupported"),
             fail_on: Severity::High,
             policy: "default",
-            });
+            nested_checked: 0,
+            nested_unchecked: 0,
+        }, Vec::new()));
     }
     if is_zip(data) {
         let entries = parse_zip(data, lang)?;
-        return Ok(build_report(file, "zip", entries, None, max_ratio, lang));
+        let mut report = build_report(file, "zip", &entries, None, max_ratio, lang);
+        process_nested(
+            &mut report,
+            &entries,
+            data,
+            max_ratio,
+            lang,
+            nested,
+            depth,
+            budget,
+        );
+        return Ok((report, entries));
     }
     if is_tar(data) {
-        let entries = parse_tar(data, lang)?;
-        return Ok(build_report(
+        let capture = nested.enabled && depth < nested.max_depth;
+        let entries = parse_tar_capture(data, lang, capture)?;
+        let mut report = build_report(
             file,
             "tar",
-            entries,
+            &entries,
             Some(data.len() as u64),
             max_ratio,
             lang,
-        ));
+        );
+        process_nested(
+            &mut report,
+            &entries,
+            data,
+            max_ratio,
+            lang,
+            nested,
+            depth,
+            budget,
+        );
+        return Ok((report, entries));
     }
     Err(pick(
         lang,
@@ -1182,7 +1470,15 @@ fn gzip_fname(data: &[u8], lang: Lang) -> Result<Option<String>, String> {
 /// 内层不是 tar -> 回到单文件 gzip 外层体检（只报头尾声明值，并
 /// 明说内层未检查）。文件名/FNAME 明确是 .tar.gz 却解不出 tar 时
 /// 报错退出 2，不降级假装单文件。
-fn inspect_gzip(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<Report, String> {
+fn inspect_gzip(
+    file: &str,
+    data: &[u8],
+    max_ratio: f64,
+    lang: Lang,
+    nested: NestedOpts,
+    depth: u32,
+    budget: &mut NestedBudget,
+) -> Result<(Report, Vec<Entry>), String> {
     // Decompressed cap: streaming skips bodies, so this bounds CPU,
     // not memory. 4 GiB of tar stream is far beyond a preflight gate;
     // hitting it with a small input is itself bomb evidence.
@@ -1197,7 +1493,11 @@ fn inspect_gzip(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<R
         .map(|n| n.to_ascii_lowercase().ends_with(".tar"))
         .unwrap_or(false);
 
-    let mut parser = TarParser::new(lang);
+    let capture_nested = nested.enabled && depth < nested.max_depth;
+    let mut parser = TarParser::with_capture(lang, capture_nested);
+    // First bytes of the decompressed stream, to recognise a nested
+    // archive inside a single-file gzip even without a telling name.
+    let mut sniff: Vec<u8> = Vec::new();
     // Ratio early-stop: decompressed bytes only grow and the
     // compressed size is the whole file, so once the measured stream
     // passes both the 10 MiB floor and max_ratio x file size, the
@@ -1215,6 +1515,10 @@ fn inspect_gzip(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<R
     // that path already blocks with exit 2.
     let result = inflate::gunzip(data, MAX_DECOMPRESSED, |chunk| {
         seen += chunk.len() as u64;
+        if sniff.len() < 512 {
+            let take = (512 - sniff.len()).min(chunk.len());
+            sniff.extend_from_slice(&chunk[..take]);
+        }
         parser.feed(chunk);
         if parser.error.is_some() {
             inflate::Flow::Stop
@@ -1256,12 +1560,37 @@ fn inspect_gzip(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<R
                 // verified for every member) solely to tell tar from
                 // non-tar and to measure the real size; the inner
                 // contents themselves are not inspected.
-                let (mut entry, inner_known) = parse_gzip(file, data, lang)?;
+                let (mut entry, mut inner_known) = parse_gzip(file, data, lang)?;
                 entry.uncompressed = stats.decompressed;
+                // Nested archive inside a single-file gzip (by name
+                // or by content magic): capture the inner bytes with
+                // a second pass over the same in-memory stream so
+                // recursion can vet them. Bounded by the per-archive
+                // cap; larger inners are reported unchecked.
+                if capture_nested && (is_archive_name(&entry.name) || archive_magic(&sniff)) {
+                    if stats.decompressed <= NESTED_PER_ARCHIVE_CAP {
+                        let mut body: Vec<u8> = Vec::with_capacity(stats.decompressed as usize);
+                        let again = inflate::gunzip(data, NESTED_PER_ARCHIVE_CAP, |chunk| {
+                            body.extend_from_slice(chunk);
+                            inflate::Flow::Continue
+                        });
+                        if again.is_ok() && body.len() as u64 == stats.decompressed {
+                            entry.captured_body = Some(body);
+                            // Inner recognised as an archive and
+                            // captured for recursion: not "unknown".
+                            inner_known = true;
+                        } else {
+                            entry.body_unavailable = Some("unreadable");
+                        }
+                    } else {
+                        entry.body_unavailable = Some("too_large");
+                    }
+                }
+                let entries = vec![entry];
                 let mut report = build_report(
                     file,
                     "gzip",
-                    vec![entry],
+                    &entries,
                     Some(data.len() as u64),
                     max_ratio,
                     lang,
@@ -1286,7 +1615,17 @@ fn inspect_gzip(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<R
                         .findings
                         .sort_by_key(|f| std::cmp::Reverse(f.severity));
                 }
-                return Ok(report);
+                process_nested(
+                    &mut report,
+                    &entries,
+                    data,
+                    max_ratio,
+                    lang,
+                    nested,
+                    depth,
+                    budget,
+                );
+                return Ok((report, entries));
             }
             if let Some(e) = parser.error.clone() {
                 return Err(e);
@@ -1295,7 +1634,7 @@ fn inspect_gzip(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<R
             let mut report = build_report(
                 file,
                 "tar.gz",
-                entries,
+                &entries,
                 Some(data.len() as u64),
                 max_ratio,
                 lang,
@@ -1335,7 +1674,17 @@ fn inspect_gzip(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<R
                     .findings
                     .sort_by_key(|f| std::cmp::Reverse(f.severity));
             }
-            Ok(report)
+            process_nested(
+                &mut report,
+                &entries,
+                data,
+                max_ratio,
+                lang,
+                nested,
+                depth,
+                budget,
+            );
+            Ok((report, entries))
         }
         Err(msg) => {
             if msg.contains("safety cap") {
@@ -1383,7 +1732,7 @@ fn partial_bomb_report(
     max_ratio: f64,
     lang: Lang,
     ratio_proven: bool,
-) -> Result<Report, String> {
+) -> Result<(Report, Vec<Entry>), String> {
     let (format, entries) = if parser.not_tar {
         let (mut entry, _) = parse_gzip(file, data, lang)?;
         entry.uncompressed = seen;
@@ -1394,12 +1743,13 @@ fn partial_bomb_report(
     let mut report = build_report(
         file,
         format,
-        entries,
+        &entries,
         Some(data.len() as u64),
         max_ratio,
         lang,
     );
     report.coverage.crc = "not_checked";
+    report.coverage.nested_archives = "partial";
     report.coverage.sizes = "measured_partial";
     if format == "tar.gz" {
         report.coverage.structure = "partial";
@@ -1448,7 +1798,7 @@ fn partial_bomb_report(
     report
         .findings
         .sort_by_key(|f| std::cmp::Reverse(f.severity));
-    Ok(report)
+    Ok((report, entries))
 }
 
 /// 单文件 gzip 外层条目：条目名取 FNAME（没有则取文件名的去 .gz
@@ -1484,6 +1834,14 @@ fn parse_gzip(file: &str, data: &[u8], lang: Lang) -> Result<(Entry, bool), Stri
             uncompressed: isize,
             utf8_flag: true,
             name,
+            mode: 0o644,
+            is_regular: true,
+            zip_method: 0,
+            zip_crc: 0,
+            zip_flags: 0,
+            zip_local_offset: 0,
+            captured_body: None,
+            body_unavailable: None,
         },
         known,
     ))
@@ -1637,6 +1995,8 @@ fn parse_zip(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
             });
         }
         let flags = u16le(data, pos + 8).unwrap_or(0);
+        let method = u16le(data, pos + 10).unwrap_or(0);
+        let crc = u32le(data, pos + 16).unwrap_or(0);
         let mut compressed = u32le(data, pos + 20).unwrap_or(0) as u64;
         let mut uncompressed = u32le(data, pos + 24).unwrap_or(0) as u64;
         let name_len = u16le(data, pos + 28).unwrap_or(0) as usize;
@@ -1724,7 +2084,6 @@ fn parse_zip(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
             }
             epos = body_end;
         }
-        let _ = local_offset; // 只读体检不读本地数据区
 
         let utf8_flag = flags & 0x0800 != 0;
         let (name, _, _, _) = decode_zip_name(&raw_name, utf8_flag);
@@ -1737,7 +2096,9 @@ fn parse_zip(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
             0o140000 => Some("socket"),
             _ => None,
         };
-        let is_dir = name.ends_with('/') || name.ends_with('\\');
+        let is_dir =
+            name.ends_with('/') || name.ends_with('\\') || unix_mode & 0o170000 == 0o040000;
+        let is_regular = !is_dir && !is_symlink && special_file.is_none();
 
         entries.push(Entry {
             name,
@@ -1748,10 +2109,18 @@ fn parse_zip(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
             is_hardlink: false,
             special_file,
             setuid: unix_mode & 0o6000 != 0,
-            link_target: None, // ZIP 链接目标在数据区，体检不解压故不读
+            link_target: None, // ZIP 链接目标在数据区；check 不读，extract 拒绝恢复链接
             encrypted: flags & 0x0001 != 0,
             compressed,
             uncompressed,
+            mode: (unix_mode & 0o7777) as u64,
+            is_regular,
+            zip_method: method,
+            zip_crc: crc,
+            zip_flags: flags,
+            zip_local_offset: local_offset,
+            captured_body: None,
+            body_unavailable: None,
         });
         pos = next;
     }
@@ -2043,9 +2412,10 @@ fn parse_pax(data: &[u8]) -> HashMap<String, String> {
 }
 
 /// Streaming tar parser: feed decompressed chunks (tar.gz) or one
-/// whole slice (plain tar). Only headers and small pax/longname
-/// bodies are retained; file bodies are counted and skipped, never
-/// stored or written to disk.
+/// whole slice (plain tar). Only headers, small pax/longname bodies
+/// and (when nested recursion is on) size-capped bodies of entries
+/// whose name looks like an archive are retained; other file bodies
+/// are counted and skipped, never written to disk by `check`.
 struct TarParser {
     lang: Lang,
     entries: Vec<Entry>,
@@ -2064,6 +2434,8 @@ struct TarParser {
     saw_any: bool,
     state: TarState,
     error: Option<String>,
+    capture_nested: bool,
+    capture_budget: usize,
 }
 
 enum TarState {
@@ -2083,10 +2455,12 @@ struct TarHeader {
     mode: u64,
     typeflag: u8,
     link_target: Option<String>,
+    capture_body: bool,
+    body_unavailable: Option<&'static str>,
 }
 
 impl TarParser {
-    fn new(lang: Lang) -> Self {
+    fn with_capture(lang: Lang, capture_nested: bool) -> Self {
         TarParser {
             lang,
             entries: Vec::new(),
@@ -2101,6 +2475,8 @@ impl TarParser {
             saw_any: false,
             state: TarState::Header(Vec::with_capacity(512)),
             error: None,
+            capture_nested,
+            capture_budget: NESTED_CAPTURE_BUDGET,
         }
     }
 
@@ -2240,8 +2616,34 @@ impl TarParser {
                 return;
             }
         };
-        let capture = matches!(typeflag, b'x' | b'g' | b'L' | b'K');
-        if capture {
+        let capture_ext = matches!(typeflag, b'x' | b'g' | b'L' | b'K');
+        // Nested-archive body capture: regular entry whose effective
+        // name (pax path / GNU longname / header name) looks like an
+        // archive. Bounded per archive and in total; over either
+        // bound the entry is marked unavailable so recursion reports
+        // it unchecked instead of pretending.
+        let mut capture_body = false;
+        let mut body_unavailable = None;
+        if self.capture_nested && matches!(typeflag, b'0' | 0 | b'7') {
+            let eff_name = self
+                .pending_pax
+                .get("path")
+                .cloned()
+                .or_else(|| self.pending_long_name.clone())
+                .unwrap_or_else(|| name.clone());
+            if is_archive_name(&eff_name) {
+                if size > NESTED_PER_ARCHIVE_CAP {
+                    body_unavailable = Some("too_large");
+                } else if size as usize > self.capture_budget {
+                    body_unavailable = Some("budget");
+                } else {
+                    capture_body = true;
+                    self.capture_budget -= size as usize;
+                }
+            }
+        }
+        let capture = capture_ext || capture_body;
+        if capture_ext {
             let cap = if matches!(typeflag, b'x' | b'g') {
                 MAX_NAME_BYTES * 16
             } else {
@@ -2265,6 +2667,8 @@ impl TarParser {
             mode,
             typeflag,
             link_target,
+            capture_body,
+            body_unavailable,
         };
         if padded == 0 {
             self.on_body_done(header, Vec::new());
@@ -2286,6 +2690,8 @@ impl TarParser {
             mode,
             typeflag,
             mut link_target,
+            capture_body,
+            body_unavailable,
         } = header;
         match typeflag {
             b'x' | b'g' => {
@@ -2368,17 +2774,19 @@ impl TarParser {
                     );
                     return;
                 }
+                let special_file = match typeflag {
+                    b'3' => Some("char"),
+                    b'4' => Some("block"),
+                    b'6' => Some("fifo"),
+                    _ => None,
+                };
+                let is_dir = typeflag == b'5' || name.ends_with('/');
                 self.entries.push(Entry {
                     raw_name: name.as_bytes().to_vec(),
-                    is_dir: typeflag == b'5' || name.ends_with('/'),
+                    is_dir,
                     is_symlink: typeflag == b'2',
                     is_hardlink: typeflag == b'1',
-                    special_file: match typeflag {
-                        b'3' => Some("char"),
-                        b'4' => Some("block"),
-                        b'6' => Some("fifo"),
-                        _ => None,
-                    },
+                    special_file,
                     setuid: mode & 0o6000 != 0,
                     link_target,
                     encrypted: false,
@@ -2386,6 +2794,14 @@ impl TarParser {
                     uncompressed: eff_size,
                     utf8_flag: true,
                     name,
+                    mode: mode & 0o7777,
+                    is_regular: matches!(typeflag, b'0' | 0 | b'7') && !is_dir,
+                    zip_method: 0,
+                    zip_crc: 0,
+                    zip_flags: 0,
+                    zip_local_offset: 0,
+                    captured_body: if capture_body { Some(body) } else { None },
+                    body_unavailable,
                 });
             }
         }
@@ -2432,8 +2848,8 @@ impl TarParser {
     }
 }
 
-fn parse_tar(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
-    let mut parser = TarParser::new(lang);
+fn parse_tar_capture(data: &[u8], lang: Lang, capture_nested: bool) -> Result<Vec<Entry>, String> {
+    let mut parser = TarParser::with_capture(lang, capture_nested);
     parser.feed(data);
     if parser.not_tar {
         return Err(pick(
@@ -2519,7 +2935,7 @@ fn has_traversal(name: &str) -> bool {
 fn build_report(
     file: &str,
     format: &'static str,
-    entries: Vec<Entry>,
+    entries: &[Entry],
     archive_len: Option<u64>,
     max_ratio: f64,
     lang: Lang,
@@ -2534,7 +2950,7 @@ fn build_report(
     // 重复 / 大小写冲突（全包范围）。
     let mut exact: HashMap<&str, u64> = HashMap::new();
     let mut folded: HashMap<String, &str> = HashMap::new();
-    for e in &entries {
+    for e in entries {
         let count = exact.entry(e.name.as_str()).or_insert(0);
         *count += 1;
         if *count == 2 {
@@ -2595,7 +3011,7 @@ fn build_report(
         .map(|e| norm(&e.name))
         .filter(|n| !n.is_empty())
         .collect();
-    for e in &entries {
+    for e in entries {
         if e.is_symlink {
             continue;
         }
@@ -2623,7 +3039,7 @@ fn build_report(
         }
     }
 
-    for e in &entries {
+    for e in entries {
         let name = &e.name;
 
         if has_traversal(name) {
@@ -2824,6 +3240,24 @@ fn build_report(
                 ),
             ));
         }
+        if !e.is_regular && !e.is_dir && !e.is_symlink && !e.is_hardlink && e.special_file.is_none()
+        {
+            findings.push(Finding::new(
+                Severity::Warn,
+                "UNSUPPORTED_ENTRY",
+                name.clone(),
+                pick(
+                    lang,
+                    "这是不认识的条目类型（如 TAR 稀疏文件/卷标），不同解压工具处理方式不一致",
+                    "this is an unrecognised entry type (e.g. TAR sparse file / volume label); extractors handle these inconsistently",
+                ),
+                pick(
+                    lang,
+                    "不要用普通工具解压；unpackvet extract 会拒绝这类条目",
+                    "do not extract with a generic tool; unpackvet extract refuses such entries",
+                ),
+            ));
+        }
         if e.encrypted {
             findings.push(Finding::new(
                 Severity::High,
@@ -2955,13 +3389,13 @@ fn build_report(
                         name.clone(),
                         pick(
                             lang,
-                            "包里还套着一个压缩包，里面的内容这次没检查到",
-                            "the archive contains another archive whose contents were not checked this time",
+                            "包里还套着一个压缩包，里面的内容这次没检查到（嵌套递归已关闭或超出限额）",
+                            "the archive contains another archive whose contents were not checked this time (nested recursion off or over its limits)",
                         ),
                         pick(
                             lang,
-                            "解压后对里面的包再跑一次 unpackvet check",
-                            "after extracting, run unpackvet check on the inner archive too",
+                            "去掉 --no-nested 再跑一次，或解压后对里面的包再跑 unpackvet check",
+                            "re-run without --no-nested, or run unpackvet check on the inner archive after extracting",
                         ),
                     ));
                 }
@@ -3144,7 +3578,505 @@ fn build_report(
         coverage: coverage_for(format),
         fail_on: Severity::High,
         policy: "default",
+        nested_checked: 0,
+        nested_unchecked: 0,
     }
+}
+
+// ---------------------------------------------------------------------------
+// 嵌套递归体检 / Recursive nested-archive checking
+// ---------------------------------------------------------------------------
+
+/// Name looks like an archive (by final extension). Detection is
+/// extension-based plus magic confirmation of the body; an archive
+/// disguised with a non-archive name inside ZIP/TAR is not recursed
+/// into (documented limitation) — except single-file gzip, whose
+/// decompressed stream is sniffed by magic.
+pub(crate) fn is_archive_name(name: &str) -> bool {
+    match extensions(name).last() {
+        Some(ext) => ARCHIVE_EXTS.contains(&ext.as_str()),
+        None => false,
+    }
+}
+
+/// Content magic of a supported or recognised-unsupported archive.
+pub(crate) fn archive_magic(data: &[u8]) -> bool {
+    is_zip(data)
+        || data.starts_with(&[0x1f, 0x8b])
+        || is_tar(data)
+        || unsupported_kind(data, "").is_some()
+}
+
+pub(crate) struct BodyError {
+    pub code: &'static str, // CRC_MISMATCH | UNREADABLE | UNSUPPORTED_METHOD | TOO_LARGE
+    pub message: String,
+}
+
+/// Validate a ZIP entry's local header against the central
+/// directory and return its compressed-data byte range. The central
+/// directory is authoritative for sizes (data-descriptor entries
+/// carry zeroes locally); a local/central name or method mismatch
+/// is the classic parser-differential smuggle and is refused.
+pub(crate) fn zip_local_data_range(
+    data: &[u8],
+    e: &Entry,
+    lang: Lang,
+) -> Result<std::ops::Range<usize>, BodyError> {
+    let bad = |zh: &str, en: &str| BodyError {
+        code: "UNREADABLE",
+        message: pick(lang, zh, en).to_string(),
+    };
+    let off = usize::try_from(e.zip_local_offset)
+        .map_err(|_| bad("ZIP 本地头偏移异常", "ZIP local-header offset is invalid"))?;
+    if off + 30 > data.len() || &data[off..off + 4] != b"PK\x03\x04" {
+        return Err(bad(
+            "ZIP 本地文件头缺失或签名不对（与中央目录对不上）",
+            "ZIP local file header missing or bad signature (does not match the central directory)",
+        ));
+    }
+    let flags = u16le(data, off + 6).unwrap_or(0);
+    let method = u16le(data, off + 8).unwrap_or(0);
+    if method != e.zip_method {
+        return Err(bad(
+            "ZIP 本地头与中央目录的压缩方法不一致",
+            "ZIP local header and central directory disagree on compression method",
+        ));
+    }
+    if (flags & 0x0001) != (e.zip_flags & 0x0001) {
+        return Err(bad(
+            "ZIP 本地头与中央目录的加密标志不一致",
+            "ZIP local header and central directory disagree on the encryption flag",
+        ));
+    }
+    let name_len = u16le(data, off + 26).unwrap_or(0) as usize;
+    let extra_len = u16le(data, off + 28).unwrap_or(0) as usize;
+    let name_start = off + 30;
+    let name_end = name_start
+        .checked_add(name_len)
+        .filter(|&x| x <= data.len())
+        .ok_or_else(|| bad("ZIP 本地头文件名越界", "ZIP local-header name out of range"))?;
+    if &data[name_start..name_end] != e.raw_name.as_slice() {
+        return Err(bad(
+            "ZIP 本地头文件名与中央目录不一致（疑似解析差异走私）",
+            "ZIP local-header name differs from the central directory (possible parser-differential smuggle)",
+        ));
+    }
+    // Without a data descriptor, local CRC/sizes must agree with the
+    // central directory (ZIP64 sentinels locally are exempt).
+    if e.zip_flags & 0x0008 == 0 {
+        let crc = u32le(data, off + 14).unwrap_or(0);
+        let comp = u32le(data, off + 18).unwrap_or(0) as u64;
+        let uncomp = u32le(data, off + 22).unwrap_or(0) as u64;
+        if crc != e.zip_crc
+            || (comp != 0xFFFF_FFFF && comp != e.compressed)
+            || (uncomp != 0xFFFF_FFFF && uncomp != e.uncompressed)
+        {
+            return Err(bad(
+                "ZIP 本地头 CRC/大小与中央目录不一致",
+                "ZIP local-header CRC/sizes differ from the central directory",
+            ));
+        }
+    }
+    let start = name_end
+        .checked_add(extra_len)
+        .filter(|&x| x <= data.len())
+        .ok_or_else(|| {
+            bad(
+                "ZIP 本地头附加字段越界",
+                "ZIP local-header extra field out of range",
+            )
+        })?;
+    let end = usize::try_from(e.compressed)
+        .ok()
+        .and_then(|c| start.checked_add(c))
+        .filter(|&x| x <= data.len())
+        .ok_or_else(|| {
+            bad(
+                "ZIP 条目数据区超出了文件范围",
+                "ZIP entry data extends past the end of the file",
+            )
+        })?;
+    Ok(start..end)
+}
+
+/// Read one ZIP entry's decompressed body (nested recursion),
+/// verifying size and CRC32. `cap` bounds the output.
+pub(crate) fn zip_entry_body(
+    data: &[u8],
+    e: &Entry,
+    cap: u64,
+    lang: Lang,
+) -> Result<Vec<u8>, BodyError> {
+    if e.uncompressed > cap {
+        return Err(BodyError {
+            code: "TOO_LARGE",
+            message: pick(
+                lang,
+                "嵌套包超过单包上限",
+                "nested archive over the per-archive cap",
+            )
+            .into(),
+        });
+    }
+    let range = zip_local_data_range(data, e, lang)?;
+    let comp = &data[range];
+    let body = match e.zip_method {
+        0 => {
+            if comp.len() as u64 != e.uncompressed {
+                return Err(BodyError {
+                    code: "UNREADABLE",
+                    message: pick(
+                        lang,
+                        "ZIP stored 条目大小与声明不一致",
+                        "ZIP stored entry size differs from its declaration",
+                    )
+                    .into(),
+                });
+            }
+            comp.to_vec()
+        }
+        8 => {
+            let mut out: Vec<u8> = Vec::with_capacity(e.uncompressed as usize);
+            let (total, consumed) = inflate::inflate_raw(comp, cap, |chunk| {
+                out.extend_from_slice(chunk);
+                inflate::Flow::Continue
+            })
+            .map_err(|m| BodyError {
+                code: "UNREADABLE",
+                message: if lang.is_zh() {
+                    format!("ZIP 条目 deflate 流损坏：{m}")
+                } else {
+                    format!("ZIP entry deflate stream is corrupt: {m}")
+                },
+            })?;
+            if total != e.uncompressed {
+                return Err(BodyError {
+                    code: "UNREADABLE",
+                    message: pick(
+                        lang,
+                        "ZIP 条目实际解压大小与声明不一致",
+                        "ZIP entry actual decompressed size differs from its declaration",
+                    )
+                    .into(),
+                });
+            }
+            if consumed != comp.len() {
+                return Err(BodyError {
+                    code: "UNREADABLE",
+                    message: pick(
+                        lang,
+                        "ZIP 条目 deflate 流后有多余字节",
+                        "trailing bytes after the ZIP entry deflate stream",
+                    )
+                    .into(),
+                });
+            }
+            out
+        }
+        m => {
+            return Err(BodyError {
+                code: "UNSUPPORTED_METHOD",
+                message: if lang.is_zh() {
+                    format!("ZIP 压缩方法 {m} 不支持（只支持 stored/deflate）")
+                } else {
+                    format!("ZIP compression method {m} is not supported (stored/deflate only)")
+                },
+            })
+        }
+    };
+    let crc = inflate::crc32_update(0xFFFF_FFFF, &body) ^ 0xFFFF_FFFF;
+    if crc != e.zip_crc {
+        return Err(BodyError {
+            code: "CRC_MISMATCH",
+            message: pick(
+                lang,
+                "ZIP 条目 CRC32 校验失败，内容已损坏或被篡改",
+                "ZIP entry CRC32 mismatch; the content is corrupt or tampered with",
+            )
+            .into(),
+        });
+    }
+    Ok(body)
+}
+
+/// Recursively vet nested archives among `entries`, replacing the
+/// generic NESTED_ARCHIVE warnings from build_report with the real
+/// outcome per entry: checked (info, inner findings merged with an
+/// `outer!inner` entry path), unchecked (warn), or over-limit
+/// (NESTED_LIMIT warn). Coverage and counts are updated honestly.
+#[allow(clippy::too_many_arguments)]
+fn process_nested(
+    report: &mut Report,
+    entries: &[Entry],
+    data: &[u8],
+    max_ratio: f64,
+    lang: Lang,
+    nested: NestedOpts,
+    depth: u32,
+    budget: &mut NestedBudget,
+) {
+    if !nested.enabled {
+        return; // generic warnings + not_checked coverage stay
+    }
+    let candidates: Vec<&Entry> = entries
+        .iter()
+        .filter(|e| {
+            !e.is_dir
+                && (is_archive_name(&e.name)
+                    || (report.format == "gzip" && e.captured_body.is_some()))
+        })
+        .collect();
+    report.findings.retain(|f| f.code != "NESTED_ARCHIVE");
+    if candidates.is_empty() {
+        report.coverage.nested_archives = "checked";
+        return;
+    }
+    let mut any_unchecked = false;
+    for e in candidates {
+        let name = e.name.clone();
+        let unchecked = |report: &mut Report,
+                         code: &'static str,
+                         sev: Severity,
+                         message: String,
+                         any_unchecked: &mut bool| {
+            *any_unchecked = true;
+            report.nested_unchecked += 1;
+            report.findings.push(Finding::new(
+                sev,
+                code,
+                name.clone(),
+                message,
+                pick(
+                    lang,
+                    "不要直接解压内层包；先单独对它跑 unpackvet check，或让发送方拆开重发",
+                    "do not extract the inner archive directly; run unpackvet check on it separately first, or ask the sender to unpack and resend",
+                ),
+            ));
+        };
+        if e.is_symlink || e.is_hardlink || e.special_file.is_some() || !e.is_regular {
+            unchecked(
+                report,
+                "NESTED_ARCHIVE",
+                Severity::Warn,
+                pick(
+                    lang,
+                    "这个嵌套包条目是链接/特殊文件，没有内容可递归检查",
+                    "this nested-archive entry is a link/special file with no contents to check recursively",
+                )
+                .into(),
+                &mut any_unchecked,
+            );
+            continue;
+        }
+        if depth >= nested.max_depth {
+            unchecked(
+                report,
+                "NESTED_LIMIT",
+                Severity::Warn,
+                if lang.is_zh() {
+                    format!(
+                        "嵌套层数超过上限 {} 层，这一层没有递归检查（防递归炸弹）",
+                        nested.max_depth
+                    )
+                } else {
+                    format!(
+                        "nesting deeper than the {}-level limit; this level was not checked recursively (recursion-bomb guard)",
+                        nested.max_depth
+                    )
+                },
+                &mut any_unchecked,
+            );
+            continue;
+        }
+        if e.encrypted {
+            unchecked(
+                report,
+                "NESTED_ARCHIVE",
+                Severity::Warn,
+                pick(
+                    lang,
+                    "嵌套包条目被加密，无法递归检查里面的内容",
+                    "the nested-archive entry is encrypted; its contents cannot be checked recursively",
+                )
+                .into(),
+                &mut any_unchecked,
+            );
+            continue;
+        }
+        if e.uncompressed > NESTED_PER_ARCHIVE_CAP {
+            unchecked(
+                report,
+                "NESTED_LIMIT",
+                Severity::Warn,
+                if lang.is_zh() {
+                    format!(
+                        "嵌套包解压后 {}，超过单包递归上限 {}，没有递归检查",
+                        human_size(e.uncompressed),
+                        human_size(NESTED_PER_ARCHIVE_CAP)
+                    )
+                } else {
+                    format!(
+                        "nested archive is {} uncompressed, over the {} per-archive recursion cap; not checked recursively",
+                        human_size(e.uncompressed),
+                        human_size(NESTED_PER_ARCHIVE_CAP)
+                    )
+                },
+                &mut any_unchecked,
+            );
+            continue;
+        }
+        if budget.remaining_archives == 0 || e.uncompressed > budget.remaining_bytes {
+            unchecked(
+                report,
+                "NESTED_LIMIT",
+                Severity::Warn,
+                pick(
+                    lang,
+                    "嵌套递归总量预算已用完（防递归炸弹），这个内层包没有检查",
+                    "the nested-recursion budget is exhausted (recursion-bomb guard); this inner archive was not checked",
+                )
+                .into(),
+                &mut any_unchecked,
+            );
+            continue;
+        }
+        // Obtain the inner archive bytes.
+        let body_result: Result<Vec<u8>, BodyError> = match report.format {
+            "zip" => zip_entry_body(data, e, NESTED_PER_ARCHIVE_CAP, lang),
+            _ => match &e.captured_body {
+                Some(b) => Ok(b.clone()),
+                None => Err(BodyError {
+                    code: if e.body_unavailable == Some("too_large")
+                        || e.body_unavailable == Some("budget")
+                    {
+                        "TOO_LARGE"
+                    } else {
+                        "UNREADABLE"
+                    },
+                    message: pick(
+                        lang,
+                        "嵌套包内容没有捕获到（超出捕获限额），无法递归检查",
+                        "the nested archive body was not captured (over the capture limits); cannot check recursively",
+                    )
+                    .into(),
+                }),
+            },
+        };
+        let body = match body_result {
+            Ok(b) => b,
+            Err(err) => {
+                let (code, sev) = match err.code {
+                    "CRC_MISMATCH" => ("CRC_MISMATCH", Severity::High),
+                    "TOO_LARGE" => ("NESTED_LIMIT", Severity::Warn),
+                    _ => ("NESTED_ARCHIVE", Severity::Warn),
+                };
+                unchecked(report, code, sev, err.message, &mut any_unchecked);
+                continue;
+            }
+        };
+        if !archive_magic(&body) {
+            unchecked(
+                report,
+                "NESTED_ARCHIVE",
+                Severity::Warn,
+                pick(
+                    lang,
+                    "名字像压缩包，但内容认不出是 ZIP/TAR/gzip 等格式，无法递归检查",
+                    "the name looks like an archive but the contents are not a recognised ZIP/TAR/gzip format; cannot check recursively",
+                )
+                .into(),
+                &mut any_unchecked,
+            );
+            continue;
+        }
+        budget.remaining_archives -= 1;
+        budget.remaining_bytes = budget.remaining_bytes.saturating_sub(body.len() as u64);
+        match inspect_full(&name, &body, max_ratio, lang, nested, depth + 1, budget) {
+            Ok((inner, _)) if inner.format == "unsupported" => {
+                unchecked(
+                    report,
+                    "NESTED_ARCHIVE",
+                    Severity::Warn,
+                    pick(
+                        lang,
+                        "内层是 unpackvet 不支持的格式（如 RAR/7z/bzip2/xz/zstd），无法递归检查",
+                        "the inner archive is a format unpackvet does not support (e.g. RAR/7z/bzip2/xz/zstd); cannot check recursively",
+                    )
+                    .into(),
+                    &mut any_unchecked,
+                );
+            }
+            Ok((inner, _)) => {
+                report.nested_checked += 1 + inner.nested_checked;
+                report.nested_unchecked += inner.nested_unchecked;
+                if inner.nested_unchecked > 0 {
+                    any_unchecked = true;
+                }
+                // Charge the inner expansion against the budget too,
+                // so each level's blow-up is accounted.
+                budget.remaining_bytes = budget
+                    .remaining_bytes
+                    .saturating_sub(inner.total_uncompressed);
+                let inner_findings = inner
+                    .findings
+                    .iter()
+                    .filter(|f| f.severity >= Severity::Warn)
+                    .count();
+                report.findings.push(Finding::new(
+                    Severity::Info,
+                    "NESTED_ARCHIVE",
+                    name.clone(),
+                    if lang.is_zh() {
+                        format!(
+                            "嵌套包已递归体检（第 {} 层，内层 {} 个条目，{} 个警告以上问题，详见带「!」路径的条目）",
+                            depth + 1,
+                            inner.entries,
+                            inner_findings
+                        )
+                    } else {
+                        format!(
+                            "nested archive checked recursively (level {}, {} inner entries, {} finding(s) at warn or above; see entries with \"!\" paths)",
+                            depth + 1,
+                            inner.entries,
+                            inner_findings
+                        )
+                    },
+                    pick(
+                        lang,
+                        "内层问题按其自身级别处理；解压内层时仍建议用 unpackvet extract",
+                        "handle inner findings by their own severity; prefer unpackvet extract for the inner archive too",
+                    ),
+                ));
+                for mut f in inner.findings {
+                    f.entry = if f.entry.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{name}!{}", f.entry)
+                    };
+                    report.findings.push(f);
+                }
+            }
+            Err(msg) => {
+                unchecked(
+                    report,
+                    "NESTED_ARCHIVE",
+                    Severity::Warn,
+                    if lang.is_zh() {
+                        format!("内层包解析失败，无法递归检查：{msg}")
+                    } else {
+                        format!(
+                            "the inner archive failed to parse; cannot check recursively: {msg}"
+                        )
+                    },
+                    &mut any_unchecked,
+                );
+            }
+        }
+    }
+    report.coverage.nested_archives = if any_unchecked { "partial" } else { "checked" };
+    report
+        .findings
+        .sort_by_key(|f| std::cmp::Reverse(f.severity));
 }
 
 // ---------------------------------------------------------------------------
@@ -3249,7 +4181,20 @@ fn report_human(r: &Report, lang: Lang) -> String {
             ));
         }
     }
-    if r.findings.is_empty() {
+    if r.nested_checked > 0 || r.nested_unchecked > 0 {
+        if lang.is_zh() {
+            out.push_str(&format!(
+                "嵌套包递归体检: 已查 {} 个，未查 {} 个（未查的见下面 NESTED 提示）。\n",
+                r.nested_checked, r.nested_unchecked
+            ));
+        } else {
+            out.push_str(&format!(
+                "Nested archives checked recursively: {} checked, {} unchecked (see NESTED findings below).\n",
+                r.nested_checked, r.nested_unchecked
+            ));
+        }
+    }
+    if r.findings.is_empty() || r.findings.iter().all(|f| f.severity == Severity::Info) {
         out.push_str(pick(
             lang,
             "体检报告: 路径穿越、链接、炸弹比例、伪装扩展名、乱码等都没发现异常。\n",
@@ -3291,8 +4236,8 @@ fn report_human(r: &Report, lang: Lang) -> String {
     }
     out.push_str(pick(
         lang,
-        "\n（unpackvet 只读检查结构，tar.gz/gzip 只在内存里流式过一遍、不解压落盘、没写任何文件；ok 不等于安全。）\n",
-        "\n(unpackvet checked structure read-only; tar.gz/gzip streams pass through memory only, nothing was extracted to disk or written. ok does not mean safe.)\n",
+        "\n（check 只读检查结构与嵌套包，tar.gz/gzip 只在内存里流式过一遍、不解压落盘、没写任何文件；文件内容不查恶意软件，ok 不等于安全。受控解压用 unpackvet extract。）\n",
+        "\n(check vetted structure and nested archives read-only; tar.gz/gzip streams pass through memory only, nothing was extracted to disk or written. File contents are not scanned for malware; ok does not mean safe. For controlled extraction use unpackvet extract.)\n",
     ));
     out
 }
@@ -3338,6 +4283,10 @@ pub(crate) fn report_json(r: &Report) -> String {
     ));
     out.push_str(&format!(",\"fail_on\":{}", json_str(r.fail_on.as_str())));
     out.push_str(&format!(",\"policy\":{}", json_str(r.policy)));
+    out.push_str(&format!(
+        ",\"nested\":{{\"checked\":{},\"unchecked\":{}}}",
+        r.nested_checked, r.nested_unchecked
+    ));
     out.push_str(",\"findings\":[");
     for (i, f) in r.findings.iter().enumerate() {
         if i > 0 {
@@ -3466,6 +4415,21 @@ const SARIF_RULES: &[(&str, &str, &str)] = &[
         "error",
     ),
     (
+        "NESTED_LIMIT",
+        "Nested archive over recursion depth/size/budget limits, not checked",
+        "warning",
+    ),
+    (
+        "CRC_MISMATCH",
+        "Entry CRC32 mismatch (corrupt or tampered content)",
+        "error",
+    ),
+    (
+        "UNSUPPORTED_ENTRY",
+        "Unrecognised entry type (e.g. TAR sparse/volume)",
+        "warning",
+    ),
+    (
         "ENCODING_LEGACY",
         "Legacy-encoding filename may become mojibake",
         "warning",
@@ -3529,7 +4493,7 @@ pub(crate) fn report_sarif(r: &Report) -> String {
         ));
     }
     format!(
-        "{{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{}}},\"results\":[{}],\"properties\":{{\"format\":{},\"entries\":{},\"verdict\":{},\"status\":{},\"fail_on\":{},\"policy\":{},\"coverage\":{{\"structure\":{},\"contents\":{},\"crc\":{},\"nested_archives\":{},\"sizes\":{}}}}}}}]}}",
+        "{{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{}}},\"results\":[{}],\"properties\":{{\"format\":{},\"entries\":{},\"verdict\":{},\"status\":{},\"fail_on\":{},\"policy\":{},\"nested\":{{\"checked\":{},\"unchecked\":{}}},\"coverage\":{{\"structure\":{},\"contents\":{},\"crc\":{},\"nested_archives\":{},\"sizes\":{}}}}}}}]}}",
         sarif_driver(),
         results,
         json_str(r.format),
@@ -3538,6 +4502,8 @@ pub(crate) fn report_sarif(r: &Report) -> String {
         json_str(r.status()),
         json_str(r.fail_on.as_str()),
         json_str(r.policy),
+        r.nested_checked,
+        r.nested_unchecked,
         json_str(r.coverage.structure),
         json_str(r.coverage.contents),
         json_str(r.coverage.crc),

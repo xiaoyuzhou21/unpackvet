@@ -139,7 +139,7 @@
     <button type="button" id="lang-toggle" class="lang-toggle" aria-label="Language / 语言">English</button>
     <div class="brand">unpackvet</div>
     <h1 id="h1">解压前，先体检。</h1>
-    <p class="lede" id="lede">压缩包先别急着解。unpackvet 只读检查包里的目录清单，提前揪出路径穿越、双扩展名伪装、中文乱码、解压炸弹比例、链接与大小写冲突等问题——不解压、不运行里面的任何文件。</p>
+    <p class="lede" id="lede">压缩包先别急着解。unpackvet 只读检查包里的目录清单，提前揪出路径穿越、双扩展名伪装、中文乱码、解压炸弹比例、链接与大小写冲突等问题——本演示页不解压、不运行里面的任何文件（CLI 另有嵌套递归体检与受控解压 extract，演示页是简化版）。</p>
   </header>
 
   <section class="card" aria-label="内置样例 / Samples">
@@ -346,7 +346,7 @@ var STR={
 zh:{
   title:"unpackvet · 解压前先体检",
   h1:"解压前，先体检。",
-  lede:"压缩包先别急着解。unpackvet 只读检查包里的目录清单，提前揪出路径穿越、双扩展名伪装、中文乱码、解压炸弹比例、链接与大小写冲突等问题——不解压、不运行里面的任何文件。",
+  lede:"压缩包先别急着解。unpackvet 只读检查包里的目录清单，提前揪出路径穿越、双扩展名伪装、中文乱码、解压炸弹比例、链接与大小写冲突等问题——本演示页不解压、不运行里面的任何文件（CLI 另有嵌套递归体检与受控解压 extract，演示页是简化版）。",
   samplesH:"一键试三个样例包",
   samplesHint:"样例 ZIP 由本页 JS 在你的浏览器里现场构造（stored 方法 + 真实 CRC32），点一下就生成并检查。",
   btnNormal:"① 正常包",btnNormalSub:"普通文档与照片，应判「通过体检」",
@@ -438,7 +438,7 @@ zh:{
 en:{
   title:"unpackvet · Vet archives before extracting",
   h1:"Vet it before you extract it.",
-  lede:"Do not rush to extract that archive. unpackvet read-only checks the entry list inside and flags path traversal, double-extension disguises, GBK filename mojibake, decompression-bomb ratios, links and case collisions — without extracting or running anything inside.",
+  lede:"Do not rush to extract that archive. unpackvet read-only checks the entry list inside and flags path traversal, double-extension disguises, GBK filename mojibake, decompression-bomb ratios, links and case collisions — this demo extracts and runs nothing (the CLI also has recursive nested checking and controlled extract; the demo is a simplified subset).",
   samplesH:"Try three sample archives",
   samplesHint:"The sample ZIPs are built in your browser by this page's JS (stored method + real CRC32); one tap builds and checks them.",
   btnNormal:"1. Normal archive",btnNormalSub:"Ordinary documents and photos; should pass",

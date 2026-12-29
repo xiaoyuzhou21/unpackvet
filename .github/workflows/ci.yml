@@ -360,9 +360,9 @@ jobs:
           cat > release-notes.md <<'EOF'
           ## 中文
 
-          **解压前先体检。** 只读检查 ZIP、TAR、.tar.gz/.tgz 与单文件 gzip：路径穿越（Zip-Slip）、链接逃逸、解压炸弹比例、双扩展名伪装、RTLO 双向文本伪装、控制字符，以及没标 UTF-8 的老式编码文件名乱码（GBK/Big5/Shift_JIS/EUC-KR 推断，带解码预览）。约 699 KiB，JSON + 退出码供 agent/CI 做门禁。不是解压器、不是杀毒软件——**ok ≠ 安全**。
+          **解压前先体检，解压时受控。** `check` 只读检查 ZIP、TAR、.tar.gz/.tgz 与单文件 gzip（嵌套包默认递归体检）：路径穿越（Zip-Slip）、链接逃逸、解压炸弹比例、双扩展名伪装、RTLO 双向文本伪装、控制字符，以及没标 UTF-8 的老式编码文件名乱码（GBK/Big5/Shift_JIS/EUC-KR 推断，带解码预览）。JSON + 退出码供 agent/CI 做门禁。不是杀毒软件——**ok ≠ 安全**，解出也不等于安全。
 
-          本版更新：SARIF 2.1.0 输出（`--sarif`，供 GitHub code scanning）、策略预设 `--policy default|strict-ci|windows|linux|agent|release`（打包门禁阈值/膨胀比/个别发现级别，MCP 同步 `policy`，JSON 新增 `policy` 字段），以及 GitHub Action 入口（`uses: xiaoyuzhou21/unpackvet@v0.2.0`，下载二进制并验 SHA256 后跑门禁）。v0.1.8 的 `.tar.gz`/`.tgz` 全量体检（内存流式 inflate、逐成员 CRC32/ISIZE/FHCRC、尾部垃圾/拼接第二归档拒绝、膨胀比早停、pax 上限）与 `status`/`coverage`/`fail_on`/编码审计字段延续。桌面 App 安装包与命令行版在同一个 Release（本页，dmg/setup.exe/deb/AppImage，未签名）。
+          本版更新：**受控安全解压** `unpackvet extract <包> --to <目录> --policy strict`（显式 opt-in，自己先体检再解压；硬拒绝穿越/绝对路径/符号与硬链接恢复/设备/FIFO/setuid/加密/重名；限条目数/总大小/单文件/路径深度；默认不覆盖、符号链接目标拒绝；ZIP 逐条验 CRC32；同一句柄单次读入、SHA-256 前后校验防替换；失败清理已写文件）、**嵌套包默认递归体检**（深度 3/单包 64 MiB/总量 256 MiB/128 个限额防递归炸弹，`--no-nested` 可关，内层问题以「外层!内层」路径报告，JSON 新增 `nested` 计数与 `NESTED_LIMIT`/`CRC_MISMATCH`/`UNSUPPORTED_ENTRY` 编号）、**`strict` 策略预设**（警告即拦截，extract 限额更紧且剥可执行位）。`check` 与 MCP 仍只读；桌面 App 安装包与命令行版在同一个 Release（本页，dmg/setup.exe/deb/AppImage，未签名，App 只体检不解压）。
 
           ## 下载
 
@@ -381,17 +381,17 @@ jobs:
 
           用 `sha256sum -c SHA256SUMS.txt` 校验下载（macOS：`shasum -a 256 -c SHA256SUMS.txt`），Linux/macOS 上再 `chmod +x` 二进制。也可以从源码构建：`git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`或 `cargo install unpackvet`（crates.io，版本可能落后于本 Release）。
 
-          ZIP 检查只读中央目录声明值、不验 CRC；tar.gz/单文件 gzip 整流校验 CRC/ISIZE 但内层文件内容不检查；RAR / 7z / bzip2/xz/zstd 压缩 tar 会明确报不支持（退出码 2），绝不悄悄放行。详见 README「限制」。
+          顶层 ZIP 体检查中央目录声明值（嵌套体读出验 CRC，extract 逐条验实际大小/CRC）；文件内容不扫描恶意软件（暂无 ClamAV/YARA）；RAR / 7z / bzip2/xz/zstd 压缩 tar 会明确报不支持（退出码 2），绝不悄悄放行。详见 README「限制」。
 
           ## English
 
-          **Vet an archive before you extract it.** Read-only pre-extraction checker for ZIP, TAR, .tar.gz/.tgz and single-file gzip: path traversal (Zip-Slip), escaping symlinks/hardlinks, decompression-bomb ratios, double-extension disguises, RTLO filename spoofing, control characters, and legacy-encoding filename mojibake (GBK/Big5/Shift_JIS/EUC-KR guess) with a decoded preview. ~699 KiB, JSON + exit codes so agents/CI can gate on it. Not an extractor, not antivirus — **ok ≠ safe**.
+          **Vet an archive before you extract it; extract under control.** `check` is a read-only pre-extraction checker for ZIP, TAR, .tar.gz/.tgz and single-file gzip (nested archives checked recursively by default): path traversal (Zip-Slip), escaping symlinks/hardlinks, decompression-bomb ratios, double-extension disguises, RTLO filename spoofing, control characters, and legacy-encoding filename mojibake (GBK/Big5/Shift_JIS/EUC-KR guess) with a decoded preview. JSON + exit codes so agents/CI can gate on it. Not antivirus — **ok ≠ safe**, extracted ≠ safe.
 
-          What's new: SARIF 2.1.0 output (`--sarif`, for GitHub code scanning), policy presets `--policy default|strict-ci|windows|linux|agent|release` (bundling gate threshold, ratio ceiling and per-code severity adjustments; MCP gains the matching `policy`, JSON gains a `policy` field), and a GitHub Action entry point (`uses: xiaoyuzhou21/unpackvet@v0.2.0`, downloads the binary, verifies SHA256, runs the gate). Full `.tar.gz`/`.tgz` vetting from v0.1.8 (in-memory streaming inflate, per-member CRC32/ISIZE/FHCRC, trailing-garbage/glued-archive refusal, bomb-ratio early stop, pax caps) and the `status`/`coverage`/`fail_on`/encoding-audit fields carry over. Desktop app installers ship on this same release page (dmg/setup.exe/deb/AppImage, unsigned).
+          What's new: **controlled safe extraction** `unpackvet extract <archive> --to <dir> --policy strict` (explicit opt-in; vets itself first; hard refusals for traversal/absolute paths/symlink & hardlink restoration/device/FIFO/setuid/encrypted/duplicate entries; entry/total/per-file/depth limits; no overwrite by default, symlinked targets refused; per-entry ZIP CRC32; same-handle single read with SHA-256 before/after against replacement; failure cleanup), **recursive nested-archive checking by default** (depth 3 / 64 MiB per archive / 256 MiB total / 128 archives against recursion bombs, `--no-nested` to turn off, inner findings as `outer!inner` paths, JSON `nested` counts, new `NESTED_LIMIT`/`CRC_MISMATCH`/`UNSUPPORTED_ENTRY` codes), and a **`strict` policy preset** (warnings block; tighter extract limits; executable bits stripped). `check` and MCP stay read-only; desktop app installers ship on this same release page (dmg/setup.exe/deb/AppImage, unsigned; the app checks only, never extracts).
 
           Downloads: see the table above （下载）. Verify with `sha256sum -c SHA256SUMS.txt`, then `chmod +x` the binary on Linux/macOS. Or build from source: `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked` or `cargo install unpackvet` from crates.io (may lag this release).
 
-          ZIP checking reads only central-directory declared values and does not verify CRC; tar.gz/single-file gzip streams are CRC/ISIZE-verified but inner file contents are not inspected; RAR / 7z / bzip2/xz/zstd-compressed tar are reported as unsupported (exit 2), never silently passed. See README Limitations.
+          Top-level ZIP checking reads central-directory declared values (nested bodies are read and CRC-verified; extract verifies every entry's actual size/CRC); file contents are not scanned for malware (no ClamAV/YARA yet); RAR / 7z / bzip2/xz/zstd-compressed tar are reported as unsupported (exit 2), never silently passed. See README Limitations.
 
           Companion tools / 同系列工具：[pipefit](https://github.com/xiaoyuzhou21/pipefit) · [allowvet](https://github.com/xiaoyuzhou21/allowvet) · [svgvet](https://github.com/xiaoyuzhou21/svgvet) · [sendvet](https://github.com/xiaoyuzhou21/sendvet) · [enclofit](https://github.com/xiaoyuzhou21/enclofit)
           EOF
@@ -400,7 +400,7 @@ jobs:
             gh release edit "$RELEASE_TAG" --notes-file release-notes.md --latest
           else
             gh release create "$RELEASE_TAG" dist/* \
-              --title "unpackvet $RELEASE_TAG — 解压前先体检 / Vet archives before extracting" \
+              --title "unpackvet $RELEASE_TAG — 解压前先体检，受控安全解压 / Vet before extracting, extract under control" \
               --notes-file release-notes.md \
               --verify-tag --latest
           fi

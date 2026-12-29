@@ -193,3 +193,48 @@ fn check_archive_policy_argument() {
     );
     assert!(out[2].contains("\"isError\":true"), "{}", out[2]);
 }
+
+#[test]
+fn check_archive_nested_and_strict_arguments() {
+    let out = mcp(&[
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.into(),
+        call(
+            2,
+            &format!(
+                r#"{{"path":"{}","policy":"strict"}}"#,
+                example("normal.zip")
+            ),
+        ),
+        call(
+            3,
+            &format!(r#"{{"path":"{}","nested":false}}"#, example("evil.zip")),
+        ),
+        call(
+            4,
+            &format!(
+                r#"{{"path":"{}","nested_depth":99}}"#,
+                example("normal.zip")
+            ),
+        ),
+        call(
+            5,
+            &format!(r#"{{"path":"{}","nested":"yes"}}"#, example("normal.zip")),
+        ),
+    ]);
+    assert!(
+        out[0].contains("\\\"nested\\\"") || out[0].contains("\"nested\""),
+        "{}",
+        out[0]
+    );
+    assert!(out[0].contains("nested_depth"), "{}", out[0]);
+    assert!(out[0].contains("\"strict\""), "{}", out[0]);
+    assert!(
+        out[1].contains("\\\"policy\\\":\\\"strict\\\""),
+        "{}",
+        out[1]
+    );
+    // nested:false -> coverage nested_archives not_checked in report.
+    assert!(out[2].contains("not_checked"), "{}", out[2]);
+    assert!(out[3].contains("\"isError\":true"), "{}", out[3]);
+    assert!(out[4].contains("\"isError\":true"), "{}", out[4]);
+}

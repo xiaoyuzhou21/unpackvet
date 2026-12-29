@@ -1,6 +1,6 @@
 # unpackvet 桌面版（Tauri v2）
 
-给不用命令行的人准备的 unpackvet：双击打开，把 ZIP / TAR 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、中文文件名乱码。只读、永不解压、不改原文件。
+给不用命令行的人准备的 unpackvet：双击打开，把 ZIP / TAR 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、中文文件名乱码。只读、永不解压、不改原文件（嵌套包递归体检随 CLI；受控解压 `unpackvet extract --policy strict` 仅命令行版，App 不做解压）。
 
 它没有自己实现任何检查逻辑。桌面版只是一个壳：文件路径交给打包在
 App 里的 unpackvet CLI（sidecar）跑 `--json`，界面把 CLI 返回的 JSON
@@ -9,17 +9,17 @@ App 里的 unpackvet CLI（sidecar）跑 `--json`，界面把 CLI 返回的 JSON
 
 ## 下载（直接安装，不用解压 tar.gz）
 
-去 [v0.2.0 Release](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.2.0) 下载（安装包与命令行版同一页）：
+去 [v0.3.0 Release](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.3.0) 下载（安装包与命令行版同一页）：
 
 | 系统 | 文件 | 说明 |
 |---|---|---|
-| macOS（Apple Silicon） | `unpackvet_0.2.0_aarch64.dmg` | 双击挂载，把 App 拖进「应用程序」 |
-| Windows | `unpackvet_0.2.0_x64-setup.exe` | 双击安装向导 |
-| Linux（Debian/Ubuntu） | `unpackvet_0.2.0_amd64.deb` | 双击或 `sudo apt install ./unpackvet_0.2.0_amd64.deb` |
-| Linux（免安装） | `unpackvet_0.2.0_amd64.AppImage` | `chmod +x` 后直接运行；自带运行时所以体积大，能用 deb 就用 deb |
+| macOS（Apple Silicon） | `unpackvet_0.3.0_aarch64.dmg` | 双击挂载，把 App 拖进「应用程序」 |
+| Windows | `unpackvet_0.3.0_x64-setup.exe` | 双击安装向导 |
+| Linux（Debian/Ubuntu） | `unpackvet_0.3.0_amd64.deb` | 双击或 `sudo apt install ./unpackvet_0.3.0_amd64.deb` |
+| Linux（免安装） | `unpackvet_0.3.0_amd64.AppImage` | `chmod +x` 后直接运行；自带运行时所以体积大，能用 deb 就用 deb |
 
 Intel Mac 暂未覆盖（CI 的 macos runner 是 Apple Silicon）。
-命令行版也在同一 `v0.2.0` Release，一行安装见仓库根 README。
+命令行版也在同一 `v0.3.0` Release，一行安装见仓库根 README。
 
 ## 未签名，先说清楚
 
@@ -55,7 +55,7 @@ app/
 
 主程序和 sidecar 不能同名：打包后 sidecar 叫 `unpackvet`，所以 GUI
 二进制叫 `unpackvet-app`（App 显示名仍是 `unpackvet`）。版本号与根目录
-CLI 同步（当前 0.2.0）。
+CLI 同步（当前 0.3.0）。
 
 ```bash
 cargo build --release   # 仓库根目录，先构建 CLI

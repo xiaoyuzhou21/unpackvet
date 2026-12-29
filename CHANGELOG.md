@@ -10,6 +10,80 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-29
+
+### Added
+
+- **Controlled safe extraction**: `unpackvet extract <archive>
+  --to <dir> [--policy strict]` (explicit opt-in; `check` stays
+  read-only and the default). Extract vets the archive itself
+  (same rules as `check`, nested recursion included) and only then
+  writes. The archive is read once through one handle; checking
+  and extraction use the identical bytes, the SHA-256 is reported,
+  and the handle is re-read after writing to verify the hash —
+  in-place tampering mid-extraction is detected and extracted
+  files are removed (a rename replacement cannot affect the open
+  handle or the checked bytes; a local attacker racing the
+  destination directory is narrowed, not eliminated — documented).
+  Hard refusals no policy/`--fail-on` can waive: path traversal,
+  absolute paths, symlink/hardlink restoration, device/FIFO/socket,
+  setuid/setgid, encrypted entries, unknown entry types, duplicate
+  paths. Limits on entry count / total bytes / per-file bytes /
+  path depth (`--max-files`/`--max-total-size`/`--max-file-size`/
+  `--max-depth`; preset defaults, `strict` tightest), declared
+  sizes pre-checked and actual bytes enforced while writing.
+  Existing files are not overwritten unless `--overwrite`;
+  symlinked targets/parents are always refused. ZIP is
+  stored/deflate only with per-entry CRC32/size verification and
+  local/central header agreement; TAR/tar.gz entries are
+  re-validated against the checked list while streaming. Files
+  land via temp file + verified placement; on failure this run's
+  writes are cleaned up (originals replaced under `--overwrite`
+  cannot be restored and are named). Exit codes: 0 extracted,
+  1 refused (nothing written), 2 failed (cleaned up). `--json`
+  report with per-file SHA-256. Not antivirus: contents are not
+  scanned for malware.
+  受控安全解压 `extract --to <目录> [--policy strict]`：显式
+  opt-in，先体检后解压，同一句柄同一份字节+SHA-256 前后校验，
+  硬拒绝穿越/绝对路径/链接恢复/设备/FIFO/setuid/加密/重名，
+  限条目数/总大小/单文件/深度，不覆盖（--overwrite 除外，
+  符号链接永远拒绝），ZIP 逐条 CRC 校验，失败清理已写文件。
+- **Recursive nested-archive checking** in `check` (and the
+  `extract` gate), on by default: nested ZIP/TAR/tar.gz/gzip
+  entries are vetted recursively (depth 3, 64 MiB per archive,
+  256 MiB total, at most 128 archives; `--nested-depth N`,
+  `--no-nested` to turn off). Inner findings merge with
+  `outer!inner` entry paths; a checked-clean nested archive is an
+  `info` `NESTED_ARCHIVE` finding (no longer blocks `agent`/
+  `release`), an unreadable/unsupported inner stays `warn`, and
+  over-limit inners are `NESTED_LIMIT` (warn). JSON gains
+  `nested: {checked, unchecked}`; `coverage.nested_archives` is
+  now `checked`/`partial`/`not_checked` honestly. New codes:
+  `NESTED_LIMIT`, `CRC_MISMATCH` (nested ZIP entry CRC failure,
+  high), `UNSUPPORTED_ENTRY` (unknown TAR entry types, warn).
+  MCP `check_archive` gains optional `nested`/`nested_depth`.
+  嵌套包默认递归体检（深度/单包/总量/个数限额防递归炸弹，
+  --no-nested 可关），内层问题以「外层!内层」路径报告，
+  coverage 如实 checked/partial/not_checked，MCP 同步参数。
+- **`strict` policy preset**: warnings block, ratio ceiling 50,
+  broad warn→high escalation; for `extract` also tighter limits
+  (10k entries / 512 MiB total / 256 MiB per file / depth 16),
+  Windows-name refusal and executable-bit stripping.
+  新增 `strict` 策略预设（最严）。
+- `linux` preset now demotes `CASE_COLLISION` to `info`
+  (case-sensitive filesystem), and `extract --policy linux`
+  allows case-differing entries.
+  `linux` 预设将大小写冲突降为 info。
+
+### Changed
+
+- Positioning: unpackvet is now a preflight checker **and** a
+  controlled extractor. The old "never extracts" line applies to
+  `check` (still the default, still read-only) and to the MCP
+  server (still no extract tool); extraction exists only as the
+  explicit `extract` command above.
+  定位更新：体检 + 受控解压；check 与 MCP 仍只读。
+
 ## [0.2.0] — 2026-12-29
 
 ### Added

@@ -526,3 +526,30 @@ pub(crate) fn gunzip<F: FnMut(&[u8]) -> Flow>(
         stopped_early: false,
     })
 }
+
+/// Raw DEFLATE stream (ZIP method 8): decompress `data` into `sink`,
+/// output capped at `max_out`. Returns (total_out, consumed_bytes);
+/// consumed counts whole bytes up to the final block's last byte, so
+/// callers can reject trailing garbage inside the compressed range.
+pub(crate) fn inflate_raw<F: FnMut(&[u8]) -> Flow>(
+    data: &[u8],
+    max_out: u64,
+    sink: F,
+) -> Result<(u64, usize), String> {
+    let mut inf = Inflater {
+        br: BitReader::new(data, 0),
+        window: [0u8; 32768],
+        win_pos: 0,
+        total_out: 0,
+        max_out,
+        chunk: Vec::with_capacity(65536),
+        sink,
+        stopped: false,
+    };
+    inf.run()?;
+    inf.flush();
+    if inf.stopped {
+        return Err("inflate stopped early by sink".into());
+    }
+    Ok((inf.total_out, inf.br.byte_pos()))
+}

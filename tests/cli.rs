@@ -106,6 +106,8 @@ struct Z {
     data: Vec<u8>,
     /// 中央目录里声称的尺寸（None = 用 data 实际长度）。
     claimed: Option<(u64, u64)>, // (compressed, uncompressed)
+    /// CRC 按这份字节算（deflate 条目：data 是压缩流，CRC 是原文的）。
+    crc_data: Option<Vec<u8>>,
 }
 
 fn z(name: &str, data: &[u8]) -> Z {
@@ -116,6 +118,7 @@ fn z(name: &str, data: &[u8]) -> Z {
         method: 0,
         data: data.to_vec(),
         claimed: None,
+        crc_data: None,
     }
 }
 
@@ -133,7 +136,7 @@ fn build_zip(entries: &[Z]) -> Vec<u8> {
         out.extend_from_slice(&e.method.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes()); // time
         out.extend_from_slice(&0u16.to_le_bytes()); // date
-        out.extend_from_slice(&crc32(&e.data).to_le_bytes());
+        out.extend_from_slice(&crc32(e.crc_data.as_deref().unwrap_or(&e.data)).to_le_bytes());
         out.extend_from_slice(&(comp as u32).to_le_bytes());
         out.extend_from_slice(&(uncomp as u32).to_le_bytes());
         out.extend_from_slice(&(e.name.len() as u16).to_le_bytes());
@@ -153,7 +156,7 @@ fn build_zip(entries: &[Z]) -> Vec<u8> {
         out.extend_from_slice(&e.method.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&crc32(&e.data).to_le_bytes());
+        out.extend_from_slice(&crc32(e.crc_data.as_deref().unwrap_or(&e.data)).to_le_bytes());
         out.extend_from_slice(&(comp as u32).to_le_bytes());
         out.extend_from_slice(&(uncomp as u32).to_le_bytes());
         out.extend_from_slice(&(e.name.len() as u16).to_le_bytes());
@@ -1493,4 +1496,597 @@ fn policy_presets_and_sarif() {
     assert_eq!(code, 2, "{stdout}");
     assert!(stdout.contains("\"executionSuccessful\":false"), "{stdout}");
     assert!(stdout.contains("\"status\":\"not_checked\""), "{stdout}");
+}
+
+// ---------------------------------------------------------------------------
+// extract（受控安全解压）+ 嵌套递归体检
+// ---------------------------------------------------------------------------
+
+fn test_dir() -> PathBuf {
+    let n = SEQ.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("unpackvet-extract-{}-{n}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Write archive into a fresh dir, run `extract <archive> --to <dir>/out
+/// <extra...>`. Returns (code, stdout, stderr, base_dir, dest).
+fn run_extract(
+    file_name: &str,
+    bytes: &[u8],
+    extra_args: &[&str],
+) -> (i32, String, String, PathBuf, PathBuf) {
+    let dir = test_dir();
+    let archive = dir.join(file_name);
+    fs::write(&archive, bytes).unwrap();
+    let dest = dir.join("out");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_unpackvet"));
+    apply_locale(&mut cmd, None);
+    let out = cmd
+        .arg("extract")
+        .arg(&archive)
+        .arg("--to")
+        .arg(&dest)
+        .args(extra_args)
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        dir,
+        dest,
+    )
+}
+
+/// Raw deflate stream made of stored blocks (valid method-8 data).
+fn deflate_stored(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chunks: Vec<&[u8]> = data.chunks(65535).collect();
+    if chunks.is_empty() {
+        chunks.push(&[]);
+    }
+    for (i, chunk) in chunks.iter().enumerate() {
+        out.push(if i + 1 == chunks.len() { 1 } else { 0 });
+        out.extend_from_slice(&(chunk.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(!(chunk.len() as u16)).to_le_bytes());
+        out.extend_from_slice(chunk);
+    }
+    out
+}
+
+fn z_deflate(name: &str, body: &[u8]) -> Z {
+    let comp = deflate_stored(body);
+    let mut e = z(name, &comp);
+    e.method = 8;
+    e.claimed = Some((comp.len() as u64, body.len() as u64));
+    e.crc_data = Some(body.to_vec());
+    e
+}
+
+#[test]
+fn extract_zip_stored_and_deflate_strict() {
+    let body = b"hello deflate world ".repeat(50);
+    let bytes = build_zip(&[
+        z("a/", b""),
+        z("a/b.txt", b"stored body"),
+        z_deflate("c.txt", &body),
+    ]);
+    let (code, stdout, _, dir, dest) =
+        run_extract("good.zip", &bytes, &["--policy", "strict", "--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"status\":\"extracted\""), "{stdout}");
+    assert!(stdout.contains("\"archive_sha256\":\""), "{stdout}");
+    assert!(stdout.contains("\"files_extracted\":2"), "{stdout}");
+    assert_eq!(fs::read(dest.join("a/b.txt")).unwrap(), b"stored body");
+    assert_eq!(fs::read(dest.join("c.txt")).unwrap(), body);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn extract_refuses_dangerous_entries_nothing_written() {
+    // ZIP traversal / absolute.
+    for (name, bytes) in [
+        (
+            "evil.zip",
+            build_zip(&[z("../evil.txt", b"x"), z("ok.txt", b"ok")]),
+        ),
+        ("abs.zip", build_zip(&[z("/etc/evil", b"x")])),
+        ("win.zip", build_zip(&[z("..\\evil.txt", b"x")])),
+    ] {
+        let (code, stdout, _, dir, dest) = run_extract(name, &bytes, &[]);
+        assert_eq!(code, 1, "{name}: {stdout}");
+        assert!(
+            !dest.exists(),
+            "{name}: dest must not be created on refusal"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+    // TAR symlink / hardlink / FIFO / device / setuid.
+    let mut link = t("link", b"");
+    link.typeflag = b'2';
+    link.link = "/etc".into();
+    let mut hard = t("hard", b"");
+    hard.typeflag = b'1';
+    hard.link = "/etc/passwd".into();
+    let mut fifo = t("pipe", b"");
+    fifo.typeflag = b'6';
+    let mut dev = t("devnode", b"");
+    dev.typeflag = b'3';
+    let mut suid = t("helper", b"ELF");
+    suid.mode = b"0004755\0";
+    for (label, entry) in [
+        ("symlink", link),
+        ("hardlink", hard),
+        ("fifo", fifo),
+        ("device", dev),
+        ("setuid", suid),
+    ] {
+        let bytes = build_tar(&[t("ok.txt", b"ok"), entry]);
+        let (code, stdout, _, dir, dest) = run_extract("x.tar", &bytes, &[]);
+        assert_eq!(code, 1, "{label}: {stdout}");
+        assert!(!dest.exists(), "{label}: nothing may be written");
+        let _ = fs::remove_dir_all(&dir);
+    }
+    // ZIP symlink (unix mode) even though check only warns.
+    let mut e = z("link", b"/etc");
+    e.ext_attrs = 0o120777 << 16;
+    let bytes = build_zip(&[e]);
+    let (code, stdout, _, dir, dest) = run_extract("link.zip", &bytes, &[]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!dest.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn extract_limits_and_strict_policy() {
+    let bytes = build_zip(&[z("a.txt", b"12345"), z("b.txt", b"67890")]);
+    for extra in [
+        &["--max-files", "1"][..],
+        &["--max-total-size", "9"][..],
+        &["--max-file-size", "4"][..],
+        &["--max-total-size", "1KiB", "--max-files", "1"][..],
+    ] {
+        let (code, stdout, _, dir, dest) = run_extract("lim.zip", &bytes, extra);
+        assert_eq!(code, 1, "{extra:?}: {stdout}");
+        assert!(!dest.exists(), "{extra:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+    // Depth limit.
+    let bytes = build_zip(&[z("a/b/c.txt", b"x")]);
+    let (code, stdout, _, dir, _) = run_extract("deep.zip", &bytes, &["--max-depth", "2"]);
+    assert_eq!(code, 1, "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+    let (code, stdout, _, dir, dest) = run_extract("deep.zip", &bytes, &["--max-depth", "3"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(dest.join("a/b/c.txt").exists());
+    let _ = fs::remove_dir_all(&dir);
+
+    // strict: executable warning blocks; default allows.
+    let mut exe = z("run.sh", b"#!/bin/sh\n");
+    exe.ext_attrs = 0o100755 << 16;
+    let bytes = build_zip(&[exe]);
+    let (code, stdout, _, dir, dest) = run_extract("exe.zip", &bytes, &["--policy", "strict"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!dest.exists());
+    let _ = fs::remove_dir_all(&dir);
+    let (code, stdout, _, dir, dest) = run_extract("exe.zip", &bytes, &[]);
+    assert_eq!(code, 0, "{stdout}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(dest.join("run.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755, "default preserves exec bit");
+    }
+    let _ = fs::remove_dir_all(&dir);
+    // strict with gate overridden: exec bits stripped.
+    let (code, stdout, _, dir, dest) = run_extract(
+        "exe.zip",
+        &bytes,
+        &["--policy", "strict", "--fail-on", "critical"],
+    );
+    assert_eq!(code, 0, "{stdout}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(dest.join("run.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0, "strict strips exec bits");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn extract_no_overwrite_overwrite_and_symlinks() {
+    let bytes = build_zip(&[z("a.txt", b"new"), z("sub/b.txt", b"b")]);
+    let dir = test_dir();
+    let archive = dir.join("a.zip");
+    fs::write(&archive, &bytes).unwrap();
+    let dest = dir.join("out");
+    fs::create_dir_all(&dest).unwrap();
+    fs::write(dest.join("a.txt"), b"old").unwrap();
+    let run = |extra: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_unpackvet"));
+        apply_locale(&mut cmd, None);
+        let out = cmd
+            .arg("extract")
+            .arg(&archive)
+            .arg("--to")
+            .arg(&dest)
+            .args(extra)
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    // Existing file: refused, untouched, sibling not written either.
+    let (code, stdout) = run(&[]);
+    assert_eq!(code, 1, "{stdout}");
+    assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"old");
+    assert!(!dest.join("sub/b.txt").exists());
+    // --overwrite replaces.
+    let (code, stdout) = run(&["--overwrite"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"new");
+    assert_eq!(fs::read(dest.join("sub/b.txt")).unwrap(), b"b");
+    let _ = fs::remove_dir_all(&dir);
+
+    #[cfg(unix)]
+    {
+        // Symlinked target refused even with --overwrite.
+        let dir = test_dir();
+        let archive = dir.join("a.zip");
+        fs::write(&archive, build_zip(&[z("a.txt", b"new")])).unwrap();
+        let dest = dir.join("out");
+        fs::create_dir_all(&dest).unwrap();
+        let victim = dir.join("victim.txt");
+        fs::write(&victim, b"victim").unwrap();
+        std::os::unix::fs::symlink(&victim, dest.join("a.txt")).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_unpackvet"));
+        apply_locale(&mut cmd, None);
+        let out = cmd
+            .arg("extract")
+            .arg(&archive)
+            .arg("--to")
+            .arg(&dest)
+            .arg("--overwrite")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(fs::read(&victim).unwrap(), b"victim");
+        // Symlinked parent directory refused.
+        let dest2 = dir.join("out2");
+        fs::create_dir_all(&dest2).unwrap();
+        std::os::unix::fs::symlink(&dir, dest2.join("sub")).unwrap();
+        fs::write(&archive, build_zip(&[z("sub/evil.txt", b"x")])).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_unpackvet"));
+        apply_locale(&mut cmd, None);
+        let out = cmd
+            .arg("extract")
+            .arg(&archive)
+            .arg("--to")
+            .arg(&dest2)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(!dir.join("evil.txt").exists());
+        // Destination itself a symlink refused.
+        let dest3 = dir.join("out3");
+        std::os::unix::fs::symlink(&dest, &dest3).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_unpackvet"));
+        apply_locale(&mut cmd, None);
+        let out = cmd
+            .arg("extract")
+            .arg(&archive)
+            .arg("--to")
+            .arg(&dest3)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn extract_crc_mismatch_and_lying_size_cleanup() {
+    // Good file first, then a stored entry whose bytes are flipped:
+    // CRC verification must fail and the good file must be cleaned up.
+    let mut bytes = build_zip(&[z("good.txt", b"good"), z("bad.txt", b"BADPAYLOAD")]);
+    let pos = bytes.windows(10).position(|w| w == b"BADPAYLOAD").unwrap();
+    bytes[pos] ^= 0xFF;
+    let (code, stdout, _, dir, dest) = run_extract("crc.zip", &bytes, &["--json"]);
+    assert_eq!(code, 2, "{stdout}");
+    assert!(stdout.contains("\"status\":\"failed\""), "{stdout}");
+    assert!(stdout.contains("CRC32"), "{stdout}");
+    assert!(
+        !dest.join("good.txt").exists(),
+        "cleanup must remove good.txt"
+    );
+    assert!(!dest.join("bad.txt").exists());
+    // No temp files left behind; the destination we created is
+    // removed again by cleanup.
+    if dest.exists() {
+        let leftovers: Vec<_> = fs::read_dir(&dest).unwrap().collect();
+        assert!(leftovers.is_empty(), "dest must be empty after cleanup");
+    }
+    let _ = fs::remove_dir_all(&dir);
+
+    // Lying declared size: deflate body is 1000 bytes, header claims 10.
+    let body = vec![b'A'; 1000];
+    let comp = deflate_stored(&body);
+    let mut e = z("lie.txt", &comp);
+    e.method = 8;
+    e.claimed = Some((comp.len() as u64, 10));
+    e.crc_data = Some(body);
+    let bytes = build_zip(&[e]);
+    let (code, stdout, _, dir, dest) = run_extract("lie.zip", &bytes, &[]);
+    assert_eq!(code, 2, "{stdout}");
+    assert!(!dest.join("lie.txt").exists());
+    let _ = fs::remove_dir_all(&dir);
+    // Same lie against a total-size limit: actual bytes enforced.
+    let (code, stdout, _, dir, dest) = run_extract("lie.zip", &bytes, &["--max-total-size", "100"]);
+    assert_eq!(code, 2, "{stdout}");
+    assert!(!dest.join("lie.txt").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn extract_tar_targz_gzip() {
+    let tar = build_tar(&[t("dir/", b""), t("dir/a.txt", b"tar body")]);
+    let (code, stdout, _, dir, dest) = run_extract("a.tar", &tar, &[]);
+    assert_eq!(code, 0, "{stdout}");
+    assert_eq!(fs::read(dest.join("dir/a.txt")).unwrap(), b"tar body");
+    let _ = fs::remove_dir_all(&dir);
+
+    let targz = build_gzip(Some("a.tar"), &tar, None);
+    let (code, stdout, _, dir, dest) = run_extract("a.tar.gz", &targz, &["--policy", "strict"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert_eq!(fs::read(dest.join("dir/a.txt")).unwrap(), b"tar body");
+    let _ = fs::remove_dir_all(&dir);
+
+    let gz = build_gzip(Some("note.txt"), b"note body", None);
+    let (code, stdout, _, dir, dest) = run_extract("note.txt.gz", &gz, &[]);
+    assert_eq!(code, 0, "{stdout}");
+    assert_eq!(fs::read(dest.join("note.txt")).unwrap(), b"note body");
+    let _ = fs::remove_dir_all(&dir);
+
+    // Gzip whose inner name traverses: refused.
+    let gz = build_gzip(Some("../evil.txt"), b"x", None);
+    let (code, stdout, _, dir, dest) = run_extract("evil.gz", &gz, &[]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!dest.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn extract_duplicates_case_reserved_and_self_overwrite() {
+    let bytes = build_zip(&[z("dup.txt", b"1"), z("dup.txt", b"2")]);
+    let (code, stdout, _, dir, dest) = run_extract("dup.zip", &bytes, &[]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!dest.exists());
+    let _ = fs::remove_dir_all(&dir);
+
+    let bytes = build_zip(&[z("Readme.txt", b"a"), z("README.txt", b"b")]);
+    let (code, stdout, _, dir, _) = run_extract("case.zip", &bytes, &[]);
+    assert_eq!(code, 1, "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+    let (code, stdout, _, dir, dest) = run_extract("case.zip", &bytes, &["--policy", "linux"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(dest.join("Readme.txt").exists() && dest.join("README.txt").exists());
+    let _ = fs::remove_dir_all(&dir);
+
+    let bytes = build_zip(&[z("CON.txt", b"x")]);
+    let (code, stdout, _, dir, _) = run_extract("con.zip", &bytes, &["--policy", "strict"]);
+    assert_eq!(code, 1, "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+    let (code, stdout, _, dir, dest) = run_extract("con.zip", &bytes, &[]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(dest.join("CON.txt").exists());
+    let _ = fs::remove_dir_all(&dir);
+
+    // Entry that would overwrite the archive itself.
+    let dir = test_dir();
+    let archive = dir.join("payload.zip");
+    let bytes = build_zip(&[z("payload.zip", b"imposter")]);
+    fs::write(&archive, &bytes).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_unpackvet"));
+    apply_locale(&mut cmd, None);
+    let out = cmd
+        .arg("extract")
+        .arg(&archive)
+        .arg("--to")
+        .arg(&dir)
+        .arg("--overwrite")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(fs::read(&archive).unwrap(), bytes, "archive untouched");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn extract_usage_errors_and_help() {
+    let (code, _, stderr) = run_args(&["extract", "x.zip"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("--to"), "{stderr}");
+    let (code, _, _) = run_args(&["extract", "x.zip", "--to", "out", "--sarif"]);
+    assert_eq!(code, 2);
+    let (code, _, _) = run_args(&["extract", "x.zip", "--to", "out", "--bogus"]);
+    assert_eq!(code, 2);
+    let (code, stdout, _) = run_args(&["--help"]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("unpackvet extract"), "{stdout}");
+    assert!(stdout.contains("--policy strict"), "{stdout}");
+    assert!(stdout.contains("--no-nested"), "{stdout}");
+}
+
+#[test]
+fn nested_check_recursive_clean_and_evil() {
+    let inner_evil = build_zip(&[z("../evil.txt", b"x")]);
+    let outer = build_zip(&[z("inner.zip", &inner_evil), z("ok.txt", b"ok")]);
+    let (code, stdout, _) = run_unpackvet("outer.zip", &outer, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("inner.zip!../evil.txt"), "{stdout}");
+    assert!(
+        stdout.contains("\"nested_archives\":\"checked\""),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("\"nested\":{\"checked\":1,\"unchecked\":0}"),
+        "{stdout}"
+    );
+
+    let inner_clean = build_zip(&[z("fine.txt", b"fine")]);
+    let outer = build_zip(&[z("inner.zip", &inner_clean)]);
+    let (code, stdout, _) = run_unpackvet("outer.zip", &outer, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"verdict\":\"ok\""), "{stdout}");
+    assert!(stdout.contains("\"severity\":\"info\""), "{stdout}");
+    assert!(
+        stdout.contains("\"nested_archives\":\"checked\""),
+        "{stdout}"
+    );
+    // agent policy: checked-clean nested no longer blocks.
+    let (code, stdout, _) = run_unpackvet("outer.zip", &outer, &["--json", "--policy", "agent"]);
+    assert_eq!(code, 0, "{stdout}");
+    // --no-nested: old behaviour, warn + not_checked.
+    let (code, stdout, _) = run_unpackvet("outer.zip", &outer, &["--json", "--no-nested"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"verdict\":\"warn\""), "{stdout}");
+    assert!(
+        stdout.contains("\"nested_archives\":\"not_checked\""),
+        "{stdout}"
+    );
+    // Unreadable inner stays warn; agent escalates to block.
+    let outer = build_zip(&[z("inner.zip", b"PK")]);
+    let (code, stdout, _) = run_unpackvet("outer.zip", &outer, &["--json", "--policy", "agent"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.contains("\"nested_archives\":\"partial\""),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn nested_depth_and_count_limits() {
+    // Four levels of wrapping; depth limit 1 leaves deeper unchecked.
+    let mut cur = build_zip(&[z("leaf.txt", b"leaf")]);
+    for _ in 0..4 {
+        cur = build_zip(&[z("inner.zip", &cur)]);
+    }
+    let (code, stdout, _) = run_unpackvet("deep.zip", &cur, &["--json", "--nested-depth", "1"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("NESTED_LIMIT"), "{stdout}");
+    assert!(
+        stdout.contains("\"nested_archives\":\"partial\""),
+        "{stdout}"
+    );
+    // Default depth 3 also stops before the leaf level.
+    let (code, stdout, _) = run_unpackvet("deep.zip", &cur, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("NESTED_LIMIT"), "{stdout}");
+    // Depth 10 reaches the bottom: fully checked.
+    let (code, stdout, _) = run_unpackvet("deep.zip", &cur, &["--json", "--nested-depth", "10"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(!stdout.contains("NESTED_LIMIT"), "{stdout}");
+    assert!(
+        stdout.contains("\"nested_archives\":\"checked\""),
+        "{stdout}"
+    );
+
+    // Count budget: 130 tiny inner archives, cap is 128.
+    let inner = build_zip(&[z("fine.txt", b"fine")]);
+    let entries: Vec<Z> = (0..130)
+        .map(|i| z(&format!("inner{i:03}.zip"), &inner))
+        .collect();
+    let outer = build_zip(&entries);
+    let (code, stdout, _) = run_unpackvet("many.zip", &outer, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("NESTED_LIMIT"), "{stdout}");
+    assert!(stdout.contains("\"unchecked\":2"), "{stdout}");
+}
+
+#[test]
+fn nested_in_targz_gzip_and_tar() {
+    let inner_evil = build_zip(&[z("../evil.txt", b"x")]);
+    // tar.gz containing inner.zip
+    let tar = build_tar(&[t("inner.zip", &inner_evil), t("ok.txt", b"ok")]);
+    let targz = build_gzip(Some("a.tar"), &tar, None);
+    let (code, stdout, _) = run_unpackvet("a.tar.gz", &targz, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("inner.zip!../evil.txt"), "{stdout}");
+    // Plain tar containing inner.zip
+    let (code, stdout, _) = run_unpackvet("a.tar", &tar, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("inner.zip!../evil.txt"), "{stdout}");
+    // Single-file gzip wrapping a zip (by FNAME)
+    let gz = build_gzip(Some("payload.zip"), &inner_evil, None);
+    let (code, stdout, _) = run_unpackvet("payload.zip.gz", &gz, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("payload.zip!../evil.txt"), "{stdout}");
+    // Single-file gzip with no telling name: inner zip sniffed by magic.
+    let gz = build_gzip(None, &inner_evil, None);
+    let (code, stdout, _) = run_unpackvet("data.gz", &gz, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("data!../evil.txt"), "{stdout}");
+    assert!(!stdout.contains("GZIP_INNER_UNKNOWN"), "{stdout}");
+    // ZIP containing a tar with traversal
+    let inner_tar = build_tar(&[t("../evil.txt", b"x")]);
+    let outer = build_zip(&[z("inner.tar", &inner_tar)]);
+    let (code, stdout, _) = run_unpackvet("outer.zip", &outer, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("inner.tar!../evil.txt"), "{stdout}");
+}
+
+#[test]
+fn nested_crc_mismatch_blocks() {
+    let inner = build_zip(&[z("fine.txt", b"fine")]);
+    let mut outer = build_zip(&[z("inner.zip", &inner)]);
+    // Flip a byte inside the stored inner.zip payload: the outer
+    // entry CRC no longer matches its content.
+    let pos = outer
+        .windows(inner.len())
+        .position(|w| w == inner.as_slice())
+        .unwrap();
+    outer[pos + 40] ^= 0xFF;
+    let (code, stdout, _) = run_unpackvet("outer.zip", &outer, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("CRC_MISMATCH"), "{stdout}");
+}
+
+#[test]
+fn extract_nested_gate() {
+    let inner_evil = build_zip(&[z("../evil.txt", b"x")]);
+    let outer = build_zip(&[z("inner.zip", &inner_evil), z("ok.txt", b"ok")]);
+    // Default: inner evil blocks extracting the outer archive.
+    let (code, stdout, _, dir, dest) = run_extract("outer.zip", &outer, &[]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!dest.exists());
+    let _ = fs::remove_dir_all(&dir);
+    // --no-nested: outer extraction proceeds (inner.zip is just a file).
+    let (code, stdout, _, dir, dest) = run_extract("outer.zip", &outer, &["--no-nested"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(dest.join("inner.zip").exists());
+    assert!(dest.join("ok.txt").exists());
+    let _ = fs::remove_dir_all(&dir);
+    // strict + --no-nested: unchecked nested warning blocks.
+    let (code, stdout, _, dir, dest) =
+        run_extract("outer.zip", &outer, &["--no-nested", "--policy", "strict"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!dest.exists());
+    let _ = fs::remove_dir_all(&dir);
+    // Clean nested under strict: checked, allowed.
+    let inner_clean = build_zip(&[z("fine.txt", b"fine")]);
+    let outer = build_zip(&[z("inner.zip", &inner_clean)]);
+    let (code, stdout, _, dir, dest) = run_extract("outer.zip", &outer, &["--policy", "strict"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(dest.join("inner.zip").exists());
+    let _ = fs::remove_dir_all(&dir);
 }

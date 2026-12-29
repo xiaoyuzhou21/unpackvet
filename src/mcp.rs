@@ -32,12 +32,12 @@ use std::io::{BufRead, Write};
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 
 use crate::json::{parse, Value};
-use crate::{check_path, error_report_json, pick, report_json, Lang, Policy};
+use crate::{check_path_opts, error_report_json, pick, report_json, Lang, NestedOpts, Policy};
 
 const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MODERN_VERSION: &str = "2026-07-28";
-const INSTRUCTIONS_ZH: &str = "解压前先体检压缩包：check_archive 只读检查 ZIP/TAR/.tar.gz/单文件 gzip（路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码乱码等），返回与 CLI --json 相同的报告。verdict 为 block 时不要解压；isError 表示没查成（未知），同样不要解压。ok 不等于安全。服务器没有解压/写入/执行工具。";
-const INSTRUCTIONS_EN: &str = "Vet an archive before extracting it: check_archive read-only checks ZIP / TAR / .tar.gz / single-file gzip (path traversal, escaping links, decompression bombs, double-extension disguises, legacy-encoding mojibake, …) and returns the same report as the CLI --json. On verdict block, do not extract; isError means unchecked (unknown) — also do not extract. ok does not mean safe. The server has no extract/write/execute tool.";
+const INSTRUCTIONS_ZH: &str = "解压前先体检压缩包：check_archive 只读检查 ZIP/TAR/.tar.gz/单文件 gzip（路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码乱码等，嵌套包默认递归体检），返回与 CLI --json 相同的报告。verdict 为 block 时不要解压；isError 表示没查成（未知），同样不要解压。ok 不等于安全。服务器没有解压/写入/执行工具（受控解压是 CLI 的 unpackvet extract --policy strict，不经 MCP）。";
+const INSTRUCTIONS_EN: &str = "Vet an archive before extracting it: check_archive read-only checks ZIP / TAR / .tar.gz / single-file gzip (path traversal, escaping links, decompression bombs, double-extension disguises, legacy-encoding mojibake, …; nested archives are checked recursively by default) and returns the same report as the CLI --json. On verdict block, do not extract; isError means unchecked (unknown) — also do not extract. ok does not mean safe. The server has no extract/write/execute tool (controlled extraction is the CLI unpackvet extract --policy strict, not MCP).";
 
 fn result(id: Value, value: Value) -> Value {
     Value::Obj(vec![
@@ -179,6 +179,7 @@ fn tools_list(lang: Lang) -> Value {
                                     "enum",
                                     Value::Arr(vec![
                                         s("default"),
+                                        s("strict"),
                                         s("strict-ci"),
                                         s("windows"),
                                         s("linux"),
@@ -192,6 +193,36 @@ fn tools_list(lang: Lang) -> Value {
                                         lang,
                                         "可选。策略预设（与 CLI --policy 相同）：打包门禁阈值/膨胀比/个别发现级别。显式 fail_on/max_ratio 优先。默认 default。",
                                         "Optional. Policy preset (same as CLI --policy): bundles gate threshold, ratio ceiling and per-code severity adjustments. Explicit fail_on/max_ratio win. Default: default.",
+                                    )),
+                                ),
+                            ]),
+                        ),
+                        (
+                            "nested",
+                            obj(vec![
+                                ("type", s("boolean")),
+                                (
+                                    "description",
+                                    s(pick(
+                                        lang,
+                                        "可选。是否递归体检嵌套压缩包（与 CLI 默认相同）。默认 true；false 等价 CLI --no-nested。",
+                                        "Optional. Recursively check nested archives (CLI default). Default true; false equals CLI --no-nested.",
+                                    )),
+                                ),
+                            ]),
+                        ),
+                        (
+                            "nested_depth",
+                            obj(vec![
+                                ("type", s("integer")),
+                                ("minimum", Value::Num(0.0)),
+                                ("maximum", Value::Num(10.0)),
+                                (
+                                    "description",
+                                    s(pick(
+                                        lang,
+                                        "可选。嵌套递归深度上限（与 CLI --nested-depth 相同）。默认 3。",
+                                        "Optional. Nested recursion depth limit (same as CLI --nested-depth). Default 3.",
                                     )),
                                 ),
                             ]),
@@ -427,6 +458,7 @@ fn tools_list(lang: Lang) -> Value {
                                     "enum",
                                     Value::Arr(vec![
                                         s("default"),
+                                        s("strict"),
                                         s("strict-ci"),
                                         s("windows"),
                                         s("linux"),
@@ -434,6 +466,24 @@ fn tools_list(lang: Lang) -> Value {
                                         s("release"),
                                     ]),
                                 ),
+                            ]),
+                        ),
+                        (
+                            "nested",
+                            obj(vec![
+                                ("type", s("object")),
+                                (
+                                    "properties",
+                                    obj(vec![
+                                        ("checked", obj(vec![("type", s("integer"))])),
+                                        ("unchecked", obj(vec![("type", s("integer"))])),
+                                    ]),
+                                ),
+                                (
+                                    "required",
+                                    Value::Arr(vec![s("checked"), s("unchecked")]),
+                                ),
+                                ("additionalProperties", Value::Bool(false)),
                             ]),
                         ),
                         // Present only on the isError (CLI exit 2) payload.
@@ -455,6 +505,7 @@ fn tools_list(lang: Lang) -> Value {
                         s("coverage"),
                         s("fail_on"),
                         s("policy"),
+                        s("nested"),
                         s("findings"),
                     ]),
                 ),
@@ -499,13 +550,16 @@ fn call_tool(params: &Value, lang: Lang) -> Value {
         );
     };
     for (key, _) in pairs {
-        if key != "path" && key != "max_ratio" && key != "fail_on" && key != "policy" {
+        if !matches!(
+            key.as_str(),
+            "path" | "max_ratio" | "fail_on" | "policy" | "nested" | "nested_depth"
+        ) {
             return text_content(
                 if lang.is_zh() {
-                    format!("check_archive 不认识参数「{key}」（只有 path、max_ratio、fail_on 与 policy）")
+                    format!("check_archive 不认识参数「{key}」（只有 path、max_ratio、fail_on、policy、nested 与 nested_depth）")
                 } else {
                     format!(
-                        "check_archive does not accept argument \"{key}\" (only path, max_ratio, fail_on and policy)"
+                        "check_archive does not accept argument \"{key}\" (only path, max_ratio, fail_on, policy, nested and nested_depth)"
                     )
                 },
                 true,
@@ -537,8 +591,8 @@ fn call_tool(params: &Value, lang: Lang) -> Value {
                 return text_content(
                     pick(
                         lang,
-                        "policy 只接受 default|strict-ci|windows|linux|agent|release",
-                        "policy expects default|strict-ci|windows|linux|agent|release",
+                        "policy 只接受 default|strict|strict-ci|windows|linux|agent|release",
+                        "policy expects default|strict|strict-ci|windows|linux|agent|release",
                     )
                     .into(),
                     true,
@@ -582,7 +636,38 @@ fn call_tool(params: &Value, lang: Lang) -> Value {
         },
     };
 
-    match check_path(path, max_ratio, lang) {
+    let mut nested = NestedOpts::default();
+    match args.get("nested") {
+        None => {}
+        Some(Value::Bool(b)) => nested.enabled = *b,
+        Some(_) => {
+            return text_content(
+                pick(lang, "nested 必须是布尔值", "nested must be a boolean").into(),
+                true,
+            )
+        }
+    }
+    match args.get("nested_depth") {
+        None => {}
+        Some(v) => match v.as_f64() {
+            Some(n) if n.fract() == 0.0 && (0.0..=10.0).contains(&n) => {
+                nested.max_depth = n as u32;
+            }
+            _ => {
+                return text_content(
+                    pick(
+                        lang,
+                        "nested_depth 必须是 0-10 的整数",
+                        "nested_depth must be an integer 0-10",
+                    )
+                    .into(),
+                    true,
+                )
+            }
+        },
+    }
+
+    match check_path_opts(path, max_ratio, lang, nested) {
         // CLI exit 0/1: normal result (block included). Exit 2
         // (unsupported format report): isError, report still attached.
         Ok(mut report) => {

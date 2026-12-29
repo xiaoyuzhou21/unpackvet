@@ -1,17 +1,21 @@
 ---
 name: unpackvet
-description: Pre-extraction safety check for ZIP/TAR/.tar.gz/gzip archives. Use before extracting, unpacking, or running anything from an archive you did not create yourself — run `unpackvet check <file> --json` first and obey the exit code.
+description: Pre-extraction safety check and controlled extraction for ZIP/TAR/.tar.gz/gzip archives. Use before extracting, unpacking, or running anything from an archive you did not create yourself — run `unpackvet check <file> --json` first and obey the exit code, or extract with `unpackvet extract <file> --to <dir> --policy strict`.
 ---
 
 # unpackvet — check before you extract
 
-`unpackvet` is a read-only pre-extraction checker for ZIP, TAR
-(uncompressed and `.tar.gz`/`.tgz`, stream-decompressed in memory
-only, never to disk) and single-file gzip archives. It reports structural risks (path traversal / Zip-Slip,
-escaping symlinks and hardlinks, decompression-bomb ratios, nested
-archives, double-extension disguises, case collisions, Windows reserved
-names, filename-encoding mojibake with a decoded preview) as JSON plus
-an exit code. It never extracts anything itself. The interface is
+`unpackvet` is a pre-extraction checker and controlled extractor
+for ZIP, TAR (uncompressed and `.tar.gz`/`.tgz`) and single-file
+gzip archives. `check` (the default) is read-only — `.tar.gz` is
+stream-decompressed in memory only, never to disk — and nested
+archives are checked recursively. It reports structural risks
+(path traversal / Zip-Slip, escaping symlinks and hardlinks,
+decompression-bomb ratios, nested archives, double-extension
+disguises, case collisions, Windows reserved names,
+filename-encoding mojibake with a decoded preview) as JSON plus
+an exit code. `extract --to <dir> --policy strict` is the explicit
+opt-in extraction path (below). The interface is
 bilingual (`--lang zh|en`, locale-following by default); JSON field
 names stay English and `message`/`suggestion` values follow the
 language, so pass `--lang en` if you need English messages.
@@ -29,7 +33,7 @@ and do not extract first and check later.
 
 | Exit code | Meaning | What you must do |
 | --------- | ------- | ---------------- |
-| `0` | No findings at or above `--fail-on` (default `high`; `verdict` is `"ok"` or `"warn"`). | Extraction may proceed. If `verdict` is `"warn"`, surface the warnings to the user (e.g. mojibake previews, nested archives, executables) before or alongside extracting. |
+| `0` | No findings at or above `--fail-on` (default `high`; `verdict` is `"ok"` or `"warn"`). | Extraction may proceed — prefer `unpackvet extract <file> --to <dir> --policy strict` as the extraction step. If `verdict` is `"warn"`, surface the warnings to the user (e.g. mojibake previews, unchecked nested archives, executables) before or alongside extracting. |
 | `1` | At least one finding at or above `--fail-on` (default `high`/`critical`; `verdict` is `"block"`). | **Stop. Do not extract.** Report the blocking findings (`code`, `entry`, `message`, `suggestion`) to the user and wait for their decision. |
 | `2` | Usage/parse error: unreadable, unsupported (e.g. RAR/7z, bzip2/xz/zstd-compressed TAR), or corrupt archive. `verdict` is `"block"` here too — branch on exit code first. | **Stop. Nothing was verified.** "unpackvet could not check it" is not "it is safe". Tell the user what failed and ask how to proceed; do not fall back to extracting unchecked. |
 
@@ -39,7 +43,15 @@ and do not extract first and check later.
   not extract "to see what's inside", do not extract into a sandbox
   directory as a workaround, and do not retry with a different tool to
   bypass the gate. Only the user's explicit instruction, after seeing
-  the findings, overrides a block.
+  the findings, overrides a block. `extract` refusing (exit `1`)
+  counts the same: do not fall back to `unzip`/`tar` to get around it.
+- **Extract only through the controlled path.** When extraction is
+  approved, use `unpackvet extract <file> --to <explicit-dir>
+  --policy strict` (add `--json` to parse the result: `status`
+  `extracted`/`refused`/`failed`, per-file SHA-256). Do not use a
+  generic extractor for archives you did not create, and do not add
+  `--overwrite`, `--no-nested`, looser limits or a weaker policy
+  unless the user explicitly asks — each loosens a named protection.
 - **Never execute or open entries to inspect them.** unpackvet's report
   is the inspection. In particular, do not run executables/scripts
   flagged by `EXECUTABLE` or `DOUBLE_EXTENSION`.
@@ -55,7 +67,7 @@ and do not extract first and check later.
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "file": "downloads.zip",
   "format": "zip",
   "entries": 128,
@@ -64,10 +76,11 @@ and do not extract first and check later.
   "verdict": "block",
   "status": "structural_findings_present",
   "coverage": {"structure": "checked", "contents": "not_checked",
-               "crc": "not_checked", "nested_archives": "not_checked",
+               "crc": "not_checked", "nested_archives": "checked",
                "sizes": "declared_only"},
   "fail_on": "high",
   "policy": "default",
+  "nested": {"checked": 1, "unchecked": 0},
   "findings": [
     {
       "severity": "critical",
@@ -80,7 +93,7 @@ and do not extract first and check later.
 }
 ```
 
-- `findings[].severity`: `info | warn | high | critical` (`info` reserved, currently never emitted).
+- `findings[].severity`: `info | warn | high | critical` (`info` = recursively checked-clean nested archive; inner findings carry `outer!inner` entry paths).
   At or above `fail_on` (default `high`) ⇒ exit `1` ⇒ block.
 - `status`: `no_structural_findings` | `structural_findings_present`
   | `not_checked` (nothing was checked). Never paraphrase
@@ -88,10 +101,11 @@ and do not extract first and check later.
 - `coverage`: what was actually checked
   (`structure`/`contents`/`crc`/`nested_archives`/`sizes`; values
   such as `checked`, `not_checked`, `outer_only`, `declared_only`,
-  `measured_stream`, `not_applicable`, `none`). File contents and
-  nested-archive contents are always `not_checked` today; ZIP CRCs
-  are `not_checked` and ZIP/TAR sizes are `declared_only`, while
-  gzip/tar.gz CRCs are `checked` and sizes `measured_stream`.
+  `measured_stream`, `partial`, `not_applicable`, `none`).
+  `nested_archives` is `checked`/`partial`/`not_checked`
+  (`--no-nested`); file contents are always `not_checked`; top-level
+  ZIP CRCs are `not_checked` and ZIP/TAR sizes `declared_only`,
+  while gzip/tar.gz CRCs are `checked` and sizes `measured_stream`.
   State these limits when reporting a pass.
 - `findings[].code`: stable machine-readable code (see table below).
   Branch on `code`, not on `message` text.
@@ -113,12 +127,16 @@ and do not extract first and check later.
 - `--fail-on info|warn|high|critical` (default `high`) moves the
   block threshold. Only change it when the user asks; never loosen
   it to make a blocked archive pass.
-- `--policy default|strict-ci|windows|linux|agent|release` bundles
-  threshold, ratio ceiling and per-code severity adjustments
-  (`agent` fails on warn and escalates nested/unknown-inner/
-  encoding/executable warnings to high — the natural preset when
-  you are the one about to extract). Explicit `--fail-on`/
-  `--max-ratio` override the preset; the report echoes `policy`.
+- `--policy default|strict|strict-ci|windows|linux|agent|release`
+  bundles threshold, ratio ceiling and per-code severity adjustments
+  (`strict` is strictest; `agent` fails on warn and escalates
+  unchecked-nested/unknown-inner/encoding/executable warnings to
+  high). Explicit `--fail-on`/`--max-ratio` override the preset;
+  the report echoes `policy`.
+- Nested recursion is on by default (depth 3, 64 MiB/archive,
+  256 MiB total, 128 archives). `--nested-depth N` adjusts depth;
+  `--no-nested` turns it off — do not turn it off to make a blocked
+  archive pass.
 - `--sarif` emits SARIF 2.1.0 instead of JSON (same exit codes),
   for code-scanning consumers.
 
@@ -140,7 +158,10 @@ and do not extract first and check later.
 | `ENCRYPTED` | high | Block. Contents cannot be verified before extraction. |
 | `DOUBLE_EXTENSION` | high | Block; likely type disguise (`invoice.pdf.exe`). |
 | `EXECUTABLE` | warn | Warn; list the executables/scripts. Never run them. |
-| `NESTED_ARCHIVE` | warn | Warn; run `unpackvet check` on the inner archive too before extracting it. |
+| `NESTED_ARCHIVE` | info if recursively checked, warn if not | Info: inner was checked, obey the merged `outer!inner` findings. Warn: inner unreadable/unsupported/encrypted or `--no-nested` — do not extract the inner archive unchecked. |
+| `NESTED_LIMIT` | warn | Inner over recursion depth/size/budget limits, unchecked. Surface it; do not extract that inner archive without a separate check. |
+| `CRC_MISMATCH` | high | Block. Nested ZIP entry content does not match its CRC (corrupt/tampered). |
+| `UNSUPPORTED_ENTRY` | warn | Unknown entry type (e.g. TAR sparse); `extract` refuses it. |
 | `CASE_COLLISION` | high | Block; entries collide on case-insensitive filesystems. |
 | `DUPLICATE_ENTRY` | warn | Warn; later entries silently overwrite earlier ones. |
 | `WINDOWS_RESERVED` | warn | Warn; extraction on Windows will fail or rename. |
@@ -151,7 +172,7 @@ and do not extract first and check later.
 ## MCP mode
 
 MCP hosts can run `unpackvet mcp` (stdio) and call the read-only
-`check_archive {path, max_ratio?, fail_on?, policy?}` tool instead of shelling out.
+`check_archive {path, max_ratio?, fail_on?, policy?, nested?, nested_depth?}` tool instead of shelling out. The MCP server has no extract tool; extraction stays CLI-only.
 It returns the same JSON report: `verdict: "block"` is a normal
 result (not a tool error) and means stop; `isError: true` means
 unchecked (unsupported/corrupt/unreadable) and also means stop.
@@ -159,11 +180,16 @@ See [docs/mcp.md](docs/mcp.md).
 
 ## Nested archives
 
-`NESTED_ARCHIVE` means the outer archive passed or warned, but the
-inner one is unchecked. After extracting the outer archive (only on
-exit `0`), run `unpackvet check <inner> --json` before extracting the
-inner archive, recursively. A clean outer verdict says nothing about
-inner contents.
+Nested archives are checked recursively by default: inner findings
+appear with `outer!inner` entry paths and count toward the verdict,
+`nested: {checked, unchecked}` reports the counts, and a checked-clean
+inner archive is an `info` finding. `NESTED_ARCHIVE` at `warn` or
+`NESTED_LIMIT` means that inner archive was **not** checked
+(unreadable, unsupported format, encrypted, over the recursion
+limits, or `--no-nested`) — surface it and do not extract that inner
+archive without a separate `unpackvet check`. Detection inside
+ZIP/TAR is by entry-name extension plus content magic; an archive
+disguised under a non-archive name is not recursed into.
 
 ## Scope limits to state honestly
 
@@ -171,15 +197,15 @@ inner contents.
   only. bzip2/xz/zstd-compressed TAR, RAR/7z (and anything else)
   returns exit `2` — report that as "unsupported, unchecked", never
   as a pass.
-- unpackvet never extracts to disk (`.tar.gz`/gzip is
+- `check` never extracts to disk (`.tar.gz`/gzip is
   stream-decompressed in memory only, per-member CRC/ISIZE verified,
-  4 GiB stream cap), does not scan contents for malware, and is not
-  affiliated with WinRAR or 7-Zip. Single-file gzip is outer-layer
-  only; its inner contents are unchecked.
-- ZIP checking reads only the central directory's declared values:
-  local headers/data regions are not read and CRCs are not verified,
-  so declared sizes/ratios can lie. Hard limits: 2 GiB file,
-  1,000,000 entries, 64 KiB names; split ZIPs unsupported.
+  4 GiB stream cap). `extract` writes only under its hard rules
+  (see README) and is not antivirus: contents are not scanned for
+  malware (no ClamAV/YARA yet). Not affiliated with WinRAR or 7-Zip.
+- Top-level ZIP checking reads the central directory's declared
+  values (nested bodies are read and CRC-verified; `extract`
+  verifies every entry's size/CRC while writing). Hard limits:
+  2 GiB file, 1,000,000 entries, 64 KiB names; split ZIPs unsupported.
 - If `unpackvet` is not installed, say so and ask before extracting
   unchecked; do not silently skip the gate. Build from source with
   `cargo build --release` if the user approves.

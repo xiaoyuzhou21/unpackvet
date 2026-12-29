@@ -14,7 +14,7 @@ inputs:
     description: "Archive file to check (ZIP, TAR, .tar.gz/.tgz, single-file gzip). 要体检的压缩包路径。"
     required: true
   policy:
-    description: "Policy preset: default|strict-ci|windows|linux|agent|release. 策略预设。"
+    description: "Policy preset: default|strict|strict-ci|windows|linux|agent|release. 策略预设。"
     required: false
     default: "default"
   fail-on:
@@ -30,7 +30,7 @@ inputs:
     required: false
     default: ""
   version:
-    description: "unpackvet release to download, e.g. v0.2.0. Empty = latest release. 要下载的版本，空=最新。"
+    description: "unpackvet release to download, e.g. v0.3.0. Empty = latest release. 要下载的版本，空=最新。"
     required: false
     default: ""
   lang:

@@ -1,7 +1,7 @@
 # unpackvet
 
-> Agent-readable install instructions. inspect an archive before extracting it: `unpackvet <file.zip>`
-> 中文：解压前先体检压缩包：`unpackvet <文件.zip>`
+> Agent-readable install instructions. Inspect an archive before extracting it: `unpackvet check <file.zip> --json`; extract safely: `unpackvet extract <file.zip> --to <dir> --policy strict`
+> 中文：解压前先体检压缩包：`unpackvet check <文件.zip> --json`；安全解压：`unpackvet extract <文件.zip> --to <目录> --policy strict`
 
 ## Install for a human on this machine
 
@@ -20,6 +20,6 @@
 - Language: interface is bilingual — `--lang zh|en` (explicit wins;
   otherwise locale LC_ALL > LC_MESSAGES > LANG, zh means Chinese).
   JSON field names stay English.
-- MCP: `unpackvet mcp` (stdio, read-only tool check_archive, optional fail_on/policy; block/isError = do not extract). Docs: docs/mcp.md (中文+English).
-- Formats: ZIP, TAR, .tar.gz/.tgz (in-memory streaming check, never extracted to disk) and single-file gzip (outer layer only). RAR/7z and bzip2/xz/zstd-compressed TAR are unsupported (UNSUPPORTED_FORMAT, exit 2). Gate threshold: `--fail-on info|warn|high|critical` (default high) or `--policy default|strict-ci|windows|linux|agent|release` presets; `--sarif` emits SARIF 2.1.0; GitHub Action: `uses: xiaoyuzhou21/unpackvet@v0.2.0`; JSON reports status/coverage/fail_on/policy — ok does not mean safe.
+- MCP: `unpackvet mcp` (stdio, read-only tool check_archive, optional fail_on/policy/nested/nested_depth; block/isError = do not extract; no extract tool). Docs: docs/mcp.md (中文+English).
+- Formats: ZIP, TAR, .tar.gz/.tgz and single-file gzip for check (read-only, nested archives recursively checked by default) and extract (explicit opt-in, --to required). RAR/7z and bzip2/xz/zstd-compressed TAR are unsupported (UNSUPPORTED_FORMAT, exit 2). Gate threshold: `--fail-on info|warn|high|critical` (default high) or `--policy default|strict|strict-ci|windows|linux|agent|release` presets; `--sarif` emits SARIF 2.1.0 (check only); GitHub Action: `uses: xiaoyuzhou21/unpackvet@v0.3.0`; JSON reports status/coverage/fail_on/policy/nested — ok does not mean safe, contents are not scanned for malware.
 - Docs: README.md (English), README.zh-CN.md (简体中文).

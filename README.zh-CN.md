@@ -2,33 +2,39 @@
 
 # unpackvet
 
-> 解压之前，先给压缩包做一次体检。
+> 解压之前，先给压缩包做一次体检；确需解压，用受控的 `unpackvet extract --policy strict`。
 
 [![CI](https://img.shields.io/github/actions/workflow/status/xiaoyuzhou21/unpackvet/ci.yml?branch=main&label=CI)](https://github.com/xiaoyuzhou21/unpackvet/actions)
 [![Release](https://img.shields.io/github/v/release/xiaoyuzhou21/unpackvet)](https://github.com/xiaoyuzhou21/unpackvet/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![xiaoyuzhou21/unpackvet MCP server](https://glama.ai/mcp/servers/xiaoyuzhou21/unpackvet/badges/score.svg)](https://glama.ai/mcp/servers/xiaoyuzhou21/unpackvet)
 
-**约 699 KiB · 只读 · ZIP + TAR + `.tar.gz`/`.tgz` + 单文件 gzip · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**小巧单二进制 · 只读体检 + 受控解压 · ZIP + TAR + `.tar.gz`/`.tgz` + 单文件 gzip · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
-`unpackvet` 是一个小巧、只读的解压前检查工具，面向 ZIP、TAR
-（未压缩与 `.tar.gz`/`.tgz`）和单文件 gzip。`.tar.gz` 只在内存里
-流式解压体检（不落盘、不写文件），条目按 TAR 全量检查；单文件 gzip
-整流校验后只体检外层。它检查条目名、链接、大小与结构——提前报出
+`unpackvet` 是一个小巧的解压前检查 + 受控解压工具，面向 ZIP、TAR
+（未压缩与 `.tar.gz`/`.tgz`）和单文件 gzip。`check`（默认）只读：
+`.tar.gz` 只在内存里流式解压体检（不落盘、不写文件），条目按 TAR
+全量检查，嵌套包递归体检。它检查条目名、链接、大小与结构——提前报出
 那些通常在解压之后才爆雷的问题：路径穿越（Zip-Slip）、
 指向包外的符号链接/硬链接、链接目录写穿、设备/FIFO 特殊文件、
 setuid/setgid、解压炸弹比例、嵌套压缩包、双扩展名伪装、
 大小写冲突、Windows 保留名，以及 ZIP 里没标 UTF-8、很可能是老式
 编码（GBK/Big5/Shift_JIS/EUC-KR）的文件名（并给出推断解码的预览名）。
 
+确需解压时，`unpackvet extract <包> --to <目录> --policy strict`
+会自己先体检、再在硬限额下解压（拒绝穿越/链接恢复/设备/setuid，
+限条目数/大小/深度，默认不覆盖，ZIP 逐条验 CRC，失败清理），
+见下文「受控安全解压」。
+
 它为「当门禁」而设计：人可以在解压下载文件前先跑一遍；AI agent 或
-CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入解压步骤。
+CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入解压步骤，
+或直接让 `extract --policy strict` 当解压步骤。
 
 ## 桌面 App（不用命令行，直接安装）
 
-把 ZIP / TAR / tar.gz 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码文件名乱码。只读、永不解压落盘、不改原文件。
+把 ZIP / TAR / tar.gz 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码文件名乱码。App 只读、永不解压落盘、不改原文件（受控解压仅 CLI：`unpackvet extract --policy strict`）。
 
-**[⬇️ 下载桌面 App（v0.2.0，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.2.0)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
+**[⬇️ 下载桌面 App（v0.3.0，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.3.0)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
 
 ## 安装（一键 / 让 AI 装 / 手动）
 
@@ -48,46 +54,46 @@ irm https://raw.githubusercontent.com/xiaoyuzhou21/unpackvet/main/install.ps1 | 
 
 **让 AI 帮你装**——把这一句话复制给你的 AI agent：
 
-> 请帮我安装 unpackvet：从 https://github.com/xiaoyuzhou21/unpackvet 的最新 Release 下载适合我系统的版本，校验 SHA256，装到 PATH 并运行 `unpackvet --version` 验证，装好告诉我怎么用（一句话：解压前先体检压缩包：`unpackvet <文件.zip>`）。
+> 请帮我安装 unpackvet：从 https://github.com/xiaoyuzhou21/unpackvet 的最新 Release 下载适合我系统的版本，校验 SHA256，装到 PATH 并运行 `unpackvet --version` 验证，装好告诉我怎么用（一句话：解压前先体检：`unpackvet check <文件.zip>`，安全解压：`unpackvet extract <文件.zip> --to <目录> --policy strict`）。
 
 ## unpackvet 是什么——以及不是什么
 
-unpackvet 只替代压缩包工作流中的一个切片：**解压前检查**。说清楚：
+unpackvet 覆盖压缩包工作流的两个切片：**解压前检查**（`check`，
+默认、只读）与**受控解压**（`extract`，显式 opt-in）。说清楚：
 
-- ❌ **不是解压器。** unpackvet 永远不把内容解压落盘、不写入、不修改
-  压缩包（`.tar.gz`/gzip 只在内存里流式解压过一遍做体检）。
-  解压仍然交给你的常用工具。
+- ✅ **`check` 永不解压。** 检查命令（与 MCP 服务器）永远不把内容
+  解压落盘、不写入、不修改压缩包（`.tar.gz`/gzip 只在内存里流式
+  解压过一遍做体检）。解压只通过显式的 `extract` 命令、在下述
+  硬规则下发生，绝不是体检的副作用。
 - ❌ **不是杀毒软件。** 它不扫描文件内容查恶意软件，也不声称某个包
   「安全」——只报告其结构是否触发了下述检查。**ok ≠ 安全。**
-- ❌ **只支持 ZIP、TAR（未压缩与 `.tar.gz`/`.tgz`）和单文件 gzip。**
-  `.tar.gz`/`.tgz` 在内存里流式解压体检（不落盘、不写文件），
-  逐 gzip 成员校验 CRC32/ISIZE/FHCRC，条目按 TAR 全量检查；
-  尾部垃圾或拼接的第二归档会被拒绝（退出码 `2`）。
+- ❌ **只支持 ZIP、TAR（未压缩与 `.tar.gz`/`.tgz`）和单文件 gzip**
+  （check 与 extract 均可）。`.tar.gz`/`.tgz` 在内存里流式解压
+  体检（不落盘），逐 gzip 成员校验 CRC32/ISIZE/FHCRC，条目按
+  TAR 全量检查；尾部垃圾或拼接的第二归档会被拒绝（退出码 `2`）。
   bzip2/xz/zstd 压缩的 TAR、RAR、7z 都**不支持**，会以
   `UNSUPPORTED_FORMAT` 明确报告、退出码 `2`，绝不悄悄放行。
-  单文件 gzip 整流校验（CRC/ISIZE、实测解压大小）后只体检外层
-  （原文件名与大小），内层内容不检查。
+  单文件 gzip 整流校验（CRC/ISIZE、实测解压大小）后体检外层；
+  内层若是压缩包则递归体检，否则内层内容不检查。
 - ❌ **与 WinRAR、7-Zip 无任何关联**，也与其他解压软件无关联。
 
 ## 状态
 
-v0.2.0——SARIF 2.1.0 输出（`--sarif`，供 GitHub code scanning）、
-策略预设（`--policy default|strict-ci|windows|linux|agent|release`，
-打包门禁阈值/膨胀比/个别发现级别；MCP `check_archive` 同步 `policy`），
-以及 GitHub Action 入口（`uses: xiaoyuzhou21/unpackvet@v0.2.0`）。
-v0.1.8 落地 `.tar.gz`/`.tgz` 全量体检（内存流式解压、不落盘，
-逐 gzip 成员校验 CRC32/ISIZE/FHCRC，尾部垃圾/拼接第二归档拒绝，
-解压流 4 GiB 安全上限）；单文件 gzip 改为整流校验 + 实测解压大小
-（伪造 ISIZE 现为解析错误、退出码 `2`），仍只体检外层；
-JSON 新增 `status`/`coverage`/`fail_on`，`ENCODING_LEGACY` 另带
-`encoding` 审计字段；新增 `--fail-on info|warn|high|critical`
-（默认 `high`，MCP `check_archive` 同步可选 `fail_on`）；
-人类报告转义控制/双向控制字符。老式文件名编码推断
+v0.3.0——**受控安全解压**（`unpackvet extract <包> --to <目录>
+--policy strict`：自己先体检，硬拒绝穿越/绝对路径/链接恢复/设备/
+FIFO/setuid/加密/重名，限条目数/总大小/单文件/深度，默认不覆盖，
+ZIP 逐条验 CRC32，同一句柄 SHA-256 前后校验，失败清理）、
+**嵌套包默认递归体检**（深度 3、单包 64 MiB、总量 256 MiB、
+最多 128 个，`--no-nested` 关闭，内层问题以「外层!内层」路径
+报告，JSON 新增 `nested` 计数，新编号 `NESTED_LIMIT`/
+`CRC_MISMATCH`/`UNSUPPORTED_ENTRY`）、**`strict` 策略预设**
+（警告即拦截，extract 限额更紧且剥可执行位）。
+v0.2.0 落地 SARIF 2.1.0 输出、策略预设与 GitHub Action；
+v0.1.8 落地 `.tar.gz`/`.tgz` 全量体检。老式文件名编码推断
 （GBK/Big5/Shift_JIS/EUC-KR）、特殊文件/setuid/链接写穿检查、
-MCP 服务器模式（`unpackvet mcp`，只读工具 `check_archive`，见
-[docs/mcp.md](docs/mcp.md)）、界面双语（`--lang zh|en`，默认跟随
-locale）延续。二进制体积 716,008 字节（约 699 KiB），本机 Linux
-x86_64 release 构建实测（2026-12-29）；其他平台会有差异。
+MCP 服务器模式（`unpackvet mcp`，只读工具 `check_archive`，
+可选 `nested`/`nested_depth`，见 [docs/mcp.md](docs/mcp.md)）、
+界面双语（`--lang zh|en`，默认跟随 locale）延续。
 
 ## 安装
 
@@ -110,42 +116,95 @@ cargo build --release --locked
 ## 用法
 
 ```sh
-unpackvet check <文件> [--json|--sarif] [--policy 预设] [--max-ratio N] [--fail-on 级别] [--lang zh|en]
+unpackvet check <文件> [--json|--sarif] [--policy 预设] [--max-ratio N] [--fail-on 级别] [--no-nested] [--nested-depth N] [--lang zh|en]
+unpackvet extract <文件> --to <目录> [--policy strict] [--overwrite] [--json] [--max-files N] [--max-total-size 大小] [--max-file-size 大小] [--max-depth N] [--no-nested] [--lang zh|en]
 unpackvet mcp [--lang zh|en]   # MCP 服务器（stdio，只读 check_archive）
 ```
 
 | 选项            | 含义                                                                 |
 | --------------- | -------------------------------------------------------------------- |
 | `--json`        | 输出机器可读的 JSON（单行），而非人类可读报告。                      |
-| `--sarif`       | 输出 SARIF 2.1.0（规则=finding code，级别 error/warning/note），供 GitHub code scanning 等消费。`--format human\|json\|sarif` 等价。退出码不变；解析错误输出失败 invocation 的 SARIF，绝不伪装通过。 |
-| `--policy 预设` | 策略预设 `default\|strict-ci\|windows\|linux\|agent\|release`：打包门禁阈值、膨胀比上限与个别发现级别调整（见下表）。显式 `--fail-on`/`--max-ratio` 覆盖预设。报告回显 `policy`。 |
+| `--sarif`       | 输出 SARIF 2.1.0（仅 check；规则=finding code，级别 error/warning/note），供 GitHub code scanning 等消费。`--format human\|json\|sarif` 等价。退出码不变；解析错误输出失败 invocation 的 SARIF，绝不伪装通过。 |
+| `--policy 预设` | 策略预设 `default\|strict\|strict-ci\|windows\|linux\|agent\|release`：打包门禁阈值、膨胀比上限与个别发现级别调整（见下表）；对 `extract` 还决定默认限额。显式 `--fail-on`/`--max-ratio` 覆盖预设。报告回显 `policy`。 |
 | `--max-ratio N` | 当条目/整包的未压缩:压缩比例超过 `N` 时报告。默认随预设（default 为 100）；仅当条目（或整包）未压缩大小至少 10 MiB 时才报，避免小文件误报。 |
 | `--fail-on 级别` | 发现达到该级别即未通过（`verdict` 为 `block`、退出码 `1`）：`info\|warn\|high\|critical`，默认随预设（default 为 `high`）。 |
+| `--no-nested` | 关闭嵌套包递归体检（内层报未查 `NESTED_ARCHIVE` 警告，`coverage.nested_archives: "not_checked"`）。 |
+| `--nested-depth N` | 嵌套递归深度上限 0–10（默认 3）。单包上限 64 MiB、总量预算 256 MiB、最多 128 个嵌套包；超限内层报 `NESTED_LIMIT` 警告，coverage 变 `partial`。 |
 | `--lang zh\|en` | 界面语言（help/体检报告/错误）。显式 `--lang` 优先（任意位置）；未指定跟随 locale（`LC_ALL` > `LC_MESSAGES` > `LANG`，首个非空值含 `zh` 为中文，否则英文）。JSON 字段名始终英文，值随语言。 |
 
 ### 退出码
 
 | 退出码 | 含义                                                                 |
 | ------ | -------------------------------------------------------------------- |
-| `0`    | 通过或只有警告：无达到 `--fail-on`（默认 `high`）的发现。           |
-| `1`    | 未通过（拦截）：至少一项发现达到 `--fail-on`（默认 `high`/`critical`）。不要解压。 |
-| `2`    | 用法或解析错误：参数错误、文件不可读、格式不支持或压缩包损坏。什么都没验证过——应视为「未知」，而非「安全」。 |
+| `0`    | check 通过或只有警告：无达到 `--fail-on`（默认 `high`）的发现。extract 已解压。 |
+| `1`    | check 未通过（拦截）：至少一项发现达到 `--fail-on`。extract 拒绝解压：没写任何文件。不要解压。 |
+| `2`    | 用法或解析错误：参数错误、文件不可读、格式不支持或压缩包损坏。什么都没验证过——应视为「未知」，而非「安全」。extract 中途失败：本次写入已清理。 |
 
 ### 策略预设
 
 | 预设 | `--fail-on` | `--max-ratio` | 级别调整 |
 | --- | --- | --- | --- |
 | `default` | `high` | 100 | 无 |
+| `strict` | `warn` | 50 | 大范围警告→高（嵌套/内层不明/编码/可执行/加密/重名/大小写/Windows 名/超长路径/未知条目）；extract 限额最紧、拒绝 Windows 名、剥可执行位 |
 | `strict-ci` | `warn` | 50 | 无（任何警告即拦截） |
 | `windows` | `high` | 100 | `WINDOWS_RESERVED`/`LONG_PATH`/`CASE_COLLISION` 警告→高 |
-| `linux` | `high` | 100 | `SYMLINK`/`HARDLINK` 警告→高；`WINDOWS_RESERVED`/`LONG_PATH` 警告→提示 |
-| `agent` | `warn` | 50 | `NESTED_ARCHIVE`/`GZIP_INNER_UNKNOWN`/`ENCODING_LEGACY`/`EXECUTABLE`/`ENCRYPTED` 警告→高 |
-| `release` | `warn` | 20 | `DUPLICATE_ENTRY`/`CASE_COLLISION`/`ENCODING_LEGACY`/`NESTED_ARCHIVE`/`GZIP_INNER_UNKNOWN` 警告→高 |
+| `linux` | `high` | 100 | `SYMLINK`/`HARDLINK` 警告→高；`WINDOWS_RESERVED`/`LONG_PATH` 警告→提示；`CASE_COLLISION`→提示 |
+| `agent` | `warn` | 50 | `NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN`/`ENCODING_LEGACY`/`EXECUTABLE`/`ENCRYPTED` 警告→高（递归查过且干净的嵌套包是 `info`，不拦截） |
+| `release` | `warn` | 20 | `DUPLICATE_ENTRY`/`CASE_COLLISION`/`ENCODING_LEGACY`/`NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN` 警告→高 |
+
+### 受控安全解压（`extract`）
+
+```sh
+unpackvet extract 下载的包.zip --to ./out --policy strict
+unpackvet extract release.tar.gz --to ./out --policy strict --json
+```
+
+`extract` 是显式 opt-in：`--to <目录>` 必须显式指定（绝不默认
+当前目录），`check` 仍是只读默认。extract 自己先跑全量体检
+（嵌套递归包括在内；`--no-nested` 只解外层，此时 `strict` 下
+未查的嵌套包会拦截），再在硬规则下写入——**任何策略或
+`--fail-on` 覆盖都不能放行**：
+
+- **体检与解压同一份字节。** 压缩包经同一文件句柄单次读入，
+  报告给出 SHA-256，写入后复读句柄校验哈希。解压期间原地篡改
+  会被发现并删除已解文件；改名替换影响不到已打开的句柄与已
+  体检字节。诚实限制：本地攻击者抢跑*目标目录*（在符号链接
+  检查与最终落位之间动手）只能收窄（create-new 临时文件、
+  不覆盖时硬链接落位、拒绝符号链接父目录），不能在所有平台
+  完全消除。
+- **写任何文件之前就拒绝**（退出码 `1`，目标目录都不创建）：
+  路径穿越、绝对路径、符号/硬链接恢复、设备/FIFO/socket、
+  setuid/setgid、加密条目、未知条目类型（如 TAR 稀疏文件）、
+  包内重名、仅大小写不同的冲突（`--policy linux` 除外）、
+  会覆盖压缩包本身的条目、符号链接目标目录/目标/父目录、
+  以及未指定 `--overwrite` 时的已有文件。
+- **限额**（声明值预检、实际字节写入时强制，撒谎的头部超不过）：
+
+  | 限额 | `strict`/`agent` | `strict-ci`/`release` | `default`/`windows`/`linux` | 参数 |
+  | --- | --- | --- | --- | --- |
+  | 条目数 | 10,000 | 50,000 | 100,000 | `--max-files N` |
+  | 解压总大小 | 512 MiB | 1 GiB | 2 GiB | `--max-total-size 大小` |
+  | 单文件 | 256 MiB | 512 MiB | 1 GiB | `--max-file-size 大小` |
+  | 路径深度 | 16 | 24 | 32 | `--max-depth N` |
+
+- **校验后落位。** ZIP 只支持 stored/deflate，本地头必须与中央
+  目录一致（名字/方法/CRC/大小），数据区重叠拒绝，逐条校验
+  CRC32 与实际大小；TAR/tar.gz 流式解压时逐条与体检清单对账；
+  gzip 校验 CRC/ISIZE。每个文件先写目标目录里的临时文件，
+  校验通过才落位（不覆盖时硬链接落位，已有文件绝不被静默
+  替换）。权限只保留 rwx 位（setuid/setgid 永不应用；
+  `strict`/`agent` 还剥可执行位）；不恢复时间戳与属主。
+- **失败清理。** 中途失败（退出码 `2`）会删除本次创建的文件与
+  目录。`--overwrite` 已替换的原文件无法恢复，报告会点名。
+- `--json` 报告 `status`（`extracted`/`refused`/`failed`）、
+  `archive_sha256`、逐文件 `entries[]`（含 SHA-256）、
+  `findings`、`refusals` 与清理说明。extract **不是杀毒软件**：
+  不扫描内容查恶意软件（ClamAV/YARA 联动是后续工作，当前没有）。
 
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.2.0
+- uses: xiaoyuzhou21/unpackvet@v0.3.0
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -162,6 +221,7 @@ $ unpackvet check examples/evil.zip
 结论: 未通过（严重）——先别解压，这个包有高/严重项。
 文件: examples/evil.zip（ZIP）
 里面有 5 个条目，压缩后 215 B，解压后约 261 B。
+嵌套包递归体检: 已查 1 个，未查 0 个（未查的见下面 NESTED 提示）。
 
 体检报告: 发现 4 个问题:
 
@@ -177,11 +237,11 @@ $ unpackvet check examples/evil.zip
    文件: 发票.pdf.exe
    修复建议: 不要双击打开；这多半是伪装成文档/图片的病毒
 
-4. [警告] 包里还套着一个压缩包，里面的内容这次没检查到
+4. [提示] 嵌套包已递归体检（第 1 层，内层 1 个条目，0 个警告以上问题，详见带「!」路径的条目）
    文件: inner.zip
-   修复建议: 解压后对里面的包再跑一次 unpackvet check
+   修复建议: 内层问题按其自身级别处理；解压内层时仍建议用 unpackvet extract
 
-（unpackvet 只读检查结构，tar.gz/gzip 只在内存里流式过一遍、不解压落盘、没写任何文件；ok 不等于安全。）
+（check 只读检查结构与嵌套包，tar.gz/gzip 只在内存里流式过一遍、不解压落盘、没写任何文件；文件内容不查恶意软件，ok 不等于安全。受控解压用 unpackvet extract。）
 $ echo $?
 1
 ```
@@ -195,7 +255,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -204,9 +264,11 @@ unpackvet check examples/evil.zip --json
   "verdict": "block",
   "status": "structural_findings_present",
   "coverage": {"structure": "checked", "contents": "not_checked",
-               "crc": "not_checked", "nested_archives": "not_checked",
+               "crc": "not_checked", "nested_archives": "checked",
                "sizes": "declared_only"},
   "fail_on": "high",
+  "policy": "default",
+  "nested": {"checked": 1, "unchecked": 0},
   "findings": [
     {"severity": "critical", "code": "PATH_TRAVERSAL", "entry": "../../evil.txt",
      "message": "文件名里带 ../，解压时可能写到你选的文件夹外面去（Zip-Slip）",
@@ -217,9 +279,9 @@ unpackvet check examples/evil.zip --json
     {"severity": "high", "code": "DOUBLE_EXTENSION", "entry": "发票.pdf.exe",
      "message": "双扩展名伪装：看起来像 .pdf 文件，其实是可执行的 .exe 程序",
      "suggestion": "不要双击打开；这多半是伪装成文档/图片的病毒"},
-    {"severity": "warn", "code": "NESTED_ARCHIVE", "entry": "inner.zip",
-     "message": "包里还套着一个压缩包，里面的内容这次没检查到",
-     "suggestion": "解压后对里面的包再跑一次 unpackvet check"}
+    {"severity": "info", "code": "NESTED_ARCHIVE", "entry": "inner.zip",
+     "message": "嵌套包已递归体检（第 1 层，内层 1 个条目，0 个警告以上问题，详见带「!」路径的条目）",
+     "suggestion": "内层问题按其自身级别处理；解压内层时仍建议用 unpackvet extract"}
   ]
 }
 ```
@@ -245,10 +307,15 @@ unpackvet check examples/evil.zip --json
   `partial`/`measured_partial`（膨胀比已证超限或触 4 GiB 上限提前
   停止，此时 `crc` 为 `not_checked`）、
   `not_applicable`（TAR 无 CRC）、`none`（没查成）。
-  文件内容与嵌套包内容目前恒为 `not_checked`。
+  `nested_archives` 在全部嵌套包都递归查过（或没有嵌套包）时为
+  `checked`，部分内层超限/读不了时为 `partial`，`--no-nested`
+  时为 `not_checked`。文件内容恒为 `not_checked`（不查恶意软件）。
 - `fail_on`：本次门禁阈值（`--fail-on`，默认 `"high"`）。
+  `policy`：本次策略预设（默认 `"default"`）。
+- `nested`：`{"checked": N, "unchecked": M}` 嵌套递归计数。
 - `findings[].severity`：`"info" | "warn" | "high" | "critical"`
-  （`info` 为契约保留级别，当前检查不产生）。
+  （递归查过且干净的嵌套包报 `info`；内层发现的 `entry` 带
+  「外层!内层」路径）。
 - `findings[].preview`：可选；`ENCODING_LEGACY` 时为按推测的老式编码
   （GBK/Big5/Shift_JIS/EUC-KR，推测结果写在 `message` 里）解码的
   文件名，与已解码展示的 `entry` 相同，不是「乱码原文与预览对照」。
@@ -282,7 +349,10 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
 | `GZIP_INNER_UNKNOWN`       | warn   | 单文件 gzip 内层类型不明：整流已校验、大小已实测，但只体检了外层，内层内容未检查。 |
 | `LONG_PATH`                | warn   | 路径超过 260 字符或单段超过 255，Windows 解压可能失败。                  |
 | `EXECUTABLE`               | warn   | 条目为可执行/脚本类型（`.exe`、`.bat`、`.sh` 等）——值得看一眼，不等于有害。 |
-| `NESTED_ARCHIVE`           | warn   | 条目本身是压缩包；解压它之前应递归检查。                                 |
+| `NESTED_ARCHIVE`           | 已递归查为 info，未查为 warn | 条目本身是压缩包。默认递归体检，内层发现以「外层!内层」路径合并；`info` 表示已查（看合并的发现），`warn` 表示读不了/不支持/加密或 `--no-nested`。 |
+| `NESTED_LIMIT`             | warn   | 嵌套包超过递归深度（3）/单包（64 MiB）/总量（256 MiB）/个数（128）限额，未检查（防递归炸弹）。 |
+| `CRC_MISMATCH`             | high   | 嵌套 ZIP 条目 CRC32 与内容对不上（损坏或被篡改）。`extract` 时任何条目 CRC 对不上都会中止并清理。 |
+| `UNSUPPORTED_ENTRY`        | warn   | 不认识的条目类型（如 TAR 稀疏文件/卷标）；各解压工具处理不一致，`extract` 拒绝这类条目。 |
 | `DUPLICATE_ENTRY`          | warn   | 同一条目路径出现多次，后者会静默覆盖前者。                               |
 | `WINDOWS_RESERVED`         | warn   | 文件名是 Windows 保留设备名（`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`）、含 Windows 非法字符，或以 Windows 会剥掉的空格/点结尾（词干尾空格也算，如 `con .txt`）。 |
 | `BIDI_SPOOF`               | high   | 文件名含双向文本控制符（U+202A–U+202E、U+2066–U+2069，如 RTLO），能把显示的扩展名视觉调换。方向标记 U+200E/U+200F 不报——在 RTL 语言文件名里是正常用法。 |
@@ -298,15 +368,23 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
   `critical` 级 `BOMB_RATIO`。`.tar.gz`/`.tgz` 条目按 TAR 全量
   检查；命名 `.tar.gz` 或 FNAME 为 `.tar` 但内层不是 tar，报
   解析错误（退出码 `2`）。单文件 gzip 用实测解压大小（不再拿
-  ISIZE 声明值当大小，伪造 ISIZE 现为解析错误、退出码 `2`），
-  但仍只体检外层、内层内容不检查，内层类型不明时报
-  `GZIP_INNER_UNKNOWN`（warn）。bzip2/xz/zstd 压缩 TAR、RAR、
-  7z 仍不支持（`UNSUPPORTED_FORMAT`，退出码 `2`）。
-- **ZIP 只查中央目录的声明值。** 不读本地头与数据区、不验 CRC，
-  条目大小/比例都是目录里声明的数字，精心构造的包可以撒谎。
-  unpackvet 验证的是「声明的结构」，不是你实际解压出的字节。
-- **ok ≠ 安全。** 没有结构发现，不代表文件内容、恶意软件或发送方
-  意图没问题。
+  ISIZE 声明值当大小，伪造 ISIZE 现为解析错误、退出码 `2`）；
+  内层若是压缩包会递归体检，其他内层内容不检查，内层类型不明
+  时报 `GZIP_INNER_UNKNOWN`（warn）。bzip2/xz/zstd 压缩 TAR、
+  RAR、7z 仍不支持（`UNSUPPORTED_FORMAT`，退出码 `2`），
+  作为嵌套包时同样报未查、绝不放行。
+- **ZIP 体检查中央目录声明值；嵌套体与解压验实际字节。**
+  `check` 时顶层 ZIP 条目大小/比例是目录声明值、顶层 CRC 不验
+  （`coverage.crc: "not_checked"`）——嵌套包条目除外，其内容会被
+  读出并验 CRC 供递归。`extract` 写入时逐条验实际大小与 CRC32，
+  本地头/中央目录不一致就拒绝，精心构造的包也解不出与声明
+  不同的字节（限额内）。ZIP/TAR 内嵌套包靠条目名扩展名 + 内容
+  魔数确认来识别；伪装成非压缩包名字的内层包不会被递归
+  （单文件 gzip 的内层按魔数嗅探）。
+- **ok ≠ 安全，解出 ≠ 安全。** 没有结构发现，不代表文件内容、
+  恶意软件或发送方意图没问题。`extract` 只保证结构与限额安全，
+  不扫描内容（暂无 ClamAV/YARA），不恢复时间戳/属主，ZIP 只支持
+  stored/deflate、不支持加密条目。
 - **硬上限：** 超过 2 GiB、超过 1,000,000 个条目、文件名/链接目标
   超过 64 KiB 的包会被拒绝（退出码 `2`）。不支持分卷 ZIP。
 - **终端注入会报、且人类报告会转义：** 含控制字符的文件名触发
@@ -326,9 +404,16 @@ case $? in
 esac
 ```
 
+或让 unpackvet 直接当解压步骤（严格限额下）：
+
+```sh
+unpackvet extract "$ARCHIVE" --to ./out --policy strict --json
+# 0 = 已解压，1 = 拒绝（没写任何文件），2 = 失败（已清理）
+```
+
 AI agent 的调用规则见 [SKILL.md](SKILL.md)。MCP 宿主可直接用
 `unpackvet mcp`（stdio，只读工具 `check_archive`，`block`/`isError`
-都表示不要解压），配置与语义见 [docs/mcp.md](docs/mcp.md)。
+都表示不要解压；解压仅 CLI），配置与语义见 [docs/mcp.md](docs/mcp.md)。
 
 样例包在 [examples/](examples/)
 
@@ -338,11 +423,12 @@ pre-commit 钩子（压缩包提交前预检）见 [docs/pre-commit.md](docs/pre
 
 ## 路线图
 
-- 之后视需求：嵌套包递归检查，以及可能的更多格式
-  （bzip2/xz/zstd 压缩 TAR、RAR、7z 目前明确不支持，会报
-  `UNSUPPORTED_FORMAT`，不假装检查过）。MCP server 模式已在
-  v0.1.3 落地（[docs/mcp.md](docs/mcp.md)）；`.tar.gz` 全量体检
-  与 `--fail-on` 可配置阈值已在 v0.1.8 落地。
+- 之后视需求：给 `extract` 加内容扫描联动（ClamAV/YARA），以及
+  可能的更多格式（bzip2/xz/zstd 压缩 TAR、RAR、7z 目前明确
+  不支持，会报 `UNSUPPORTED_FORMAT`，不假装检查过）。嵌套递归
+  体检与受控解压已在 v0.3.0 落地；MCP server 模式已在 v0.1.3
+  落地（[docs/mcp.md](docs/mcp.md)）；`.tar.gz` 全量体检与
+  `--fail-on` 可配置阈值已在 v0.1.8 落地。
 
 ## 同系列工具
 
@@ -356,13 +442,13 @@ unpackvet 是一个面向 AI 时代的小型工具组合中的一员——受众
 | [enclofit](https://github.com/xiaoyuzhou21/enclofit) | 创客 | 参数化电子外壳生成器（JSON 进，STL + 校验报告出）。 |
 | [sendvet](https://github.com/xiaoyuzhou21/sendvet) | 办公用户 | 发送 Word/Excel/PPT 前检查隐藏数据。 |
 | [allowvet](https://github.com/xiaoyuzhou21/allowvet) | Agent 用户 | 用 24 条危险动作审计 Claude Code / Codex / Cursor 放行规则，算爆炸半径。 |
-| **unpackvet**（本仓库） | 任何收到压缩包的人 | 给人和他们的 agent 用的解压前体检。 |
+| **unpackvet**（本仓库） | 任何收到压缩包的人 | 给人和他们的 agent 用的解压前体检与受控解压。 |
 
 ## 致谢
 
 unpackvet 是 clean-room 自研实现。我们尊重并作为先行参照（未复制任何
-代码）的相邻项目包括 NanaZip、ouch、zipcheck，以及大家仍会用来完成
-实际解压步骤的众多解压软件——包括 WinRAR 和 7-Zip。
+代码）的相邻项目包括 NanaZip、ouch、zipcheck，以及众多解压软件
+——包括 WinRAR 和 7-Zip。
 
 ## 参与贡献
 

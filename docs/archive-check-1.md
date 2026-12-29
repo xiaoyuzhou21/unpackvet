@@ -1,27 +1,32 @@
 # unpackvet archive-check/1 规范 / Archive Check Specification
 
-> 状态 / Status：**archive-check/1**，对应 unpackvet v0.1.x
+> 状态 / Status：**archive-check/1**，对应 unpackvet v0.3.x（check 契约；`extract` 为 v0.3.0 新增的显式命令，不在本规范内）
 > 现行契约，本页为公开注册表。finding 编号一经发布**永不复用、
 > 永不改义**；JSON 字段只增不改名；破坏性变更升大版本
 > （archive-check/2）并保留旧文。README 的检查项表与本页同步
 > 维护，不一致时以本页 + 实现为准并欢迎提 issue。
 >
-> **archive-check/1**, the current unpackvet v0.1.x contract.
+> **archive-check/1**, the current unpackvet v0.3.x check contract (`extract`, added in v0.3.0, is a separate explicit command outside this spec).
 > Finding codes are never reused or redefined; JSON fields are
 > additive only; breaking changes bump the major version.
 
-unpackvet 在**解压之前**只读体检压缩包（ZIP / TAR（未压缩与
-`.tar.gz`/`.tgz`）/ 单文件 gzip）：看条目名、链接、大小与结构，
-不解压落盘、不写入、不修改被检查文件（`.tar.gz`/gzip 只在内存里
-流式解压过一遍，逐成员校验 CRC32/ISIZE/FHCRC）。它不是杀毒
-软件，不扫描内容恶意性——**ok ≠ 安全**，只表示结构没触发下列检查。
+`unpackvet check` 在**解压之前**只读体检压缩包（ZIP / TAR
+（未压缩与 `.tar.gz`/`.tgz`）/ 单文件 gzip）：看条目名、链接、
+大小与结构，嵌套包默认递归体检，不解压落盘、不写入、不修改被
+检查文件（`.tar.gz`/gzip 只在内存里流式解压过一遍，逐成员校验
+CRC32/ISIZE/FHCRC）。它不是杀毒软件，不扫描内容恶意性——
+**ok ≠ 安全**，只表示结构没触发下列检查。受控解压是显式命令
+`unpackvet extract --to <目录> --policy strict`，不在本规范内。
 
-unpackvet vets an archive **before** extraction, read-only
-(ZIP / TAR, uncompressed and `.tar.gz`/`.tgz` / single-file gzip):
-entry names, links, sizes, structure. It never extracts to disk or
-modifies the file (`.tar.gz`/gzip is stream-decompressed in memory
-only, per-member CRC32/ISIZE/FHCRC verified), and it is not
-antivirus — **ok ≠ safe**.
+`unpackvet check` vets an archive **before** extraction, read-only
+(ZIP / TAR, uncompressed and `.tar.gz`/`.tgz` / single-file gzip),
+with recursive nested-archive checking by default: entry names,
+links, sizes, structure. It never extracts to disk or modifies
+the file (`.tar.gz`/gzip is stream-decompressed in memory only,
+per-member CRC32/ISIZE/FHCRC verified), and it is not antivirus —
+**ok ≠ safe**. Controlled extraction is the explicit
+`unpackvet extract --to <dir> --policy strict` command, outside
+this spec.
 
 ```sh
 unpackvet check suspicious.zip            # 人类可读 / human report
@@ -32,9 +37,9 @@ unpackvet check suspicious.tar.gz --fail-on warn   # 更严门禁 / stricter gat
 
 ## finding 注册表 / Finding registry
 
-严重级 severity：`info`（契约保留，当前检查不产生）· `warn` ·
+严重级 severity：`info`（递归查过且干净的嵌套包）· `warn` ·
 `high` · `critical`。退出码由是否达到门禁阈值 `--fail-on`
-（默认 `high`）决定（见下）。
+（默认 `high`，随 `--policy` 预设变化）决定（见下）。
 
 | 编号 Code | 严重级 | 检查内容 Check |
 |---|---|---|
@@ -55,7 +60,10 @@ unpackvet check suspicious.tar.gz --fail-on warn   # 更严门禁 / stricter gat
 | `GZIP_INNER_UNKNOWN` | warn | 单文件 gzip 内层不明：整流已校验、大小已实测，只体检了外层，内层内容未查 / gzip inner type unknown; stream verified and size measured, outer layer only |
 | `LONG_PATH` | warn | 路径 > 260 字符或单段 > 255，Windows 解压可能失败 / over-long path |
 | `EXECUTABLE` | warn | 可执行/脚本类型（`.exe`、`.bat`、`.sh` 等），值得看一眼、不等于有害 / executable entry |
-| `NESTED_ARCHIVE` | warn | 条目本身是压缩包，解压它之前应递归检查 / nested archive |
+| `NESTED_ARCHIVE` | 已递归查 info；未查 warn | 条目本身是压缩包，默认递归体检、内层发现以「外层!内层」路径合并；warn 表示读不了/不支持/加密或 `--no-nested` / nested archive, checked recursively by default (info) or unchecked (warn) |
+| `NESTED_LIMIT` | warn | 嵌套包超递归限额（深度 3 / 单包 64 MiB / 总量 256 MiB / 128 个）未查，防递归炸弹 / nested archive over recursion limits, unchecked |
+| `CRC_MISMATCH` | high | 嵌套 ZIP 条目 CRC32 与内容对不上 / nested ZIP entry CRC32 mismatch |
+| `UNSUPPORTED_ENTRY` | warn | 不认识的条目类型（如 TAR 稀疏文件）/ unrecognised entry type |
 | `DUPLICATE_ENTRY` | warn | 同一条目路径出现多次，后者静默覆盖前者 / duplicate entry path |
 | `WINDOWS_RESERVED` | warn | Windows 保留设备名、非法字符、或以空格/点结尾 / Windows-reserved or illegal name |
 | `ENCODING_LEGACY` | warn | ZIP 条目名非 ASCII 且未标 UTF-8（或标了却非法），启发式推测 GBK/Big5/Shift_JIS/EUC-KR 并在消息里报推测编码，解码展示，另带 `encoding` 审计字段（`raw_hex`/`guess`/`confidence`/`alternatives`，confidence 是启发式分数非概率）；合法 UTF-8 漏标也会报并明说（已知误报形态），短名推测可能猜错 / legacy-encoded name, guessed-encoding preview with auditable `encoding` field |
@@ -68,8 +76,10 @@ unpackvet check suspicious.tar.gz --fail-on warn   # 更严门禁 / stricter gat
 `structural_findings_present`/`not_checked`）、`coverage`
 （`structure`/`contents`/`crc`/`nested_archives`/`sizes`，实际
 查了什么，取值如 `checked`/`not_checked`/`outer_only`/
-`declared_only`/`measured_stream`/`not_applicable`/`none`）、
-`fail_on`（本次门禁阈值）、条目统计与 `findings[]`（每条含
+`declared_only`/`measured_stream`/`partial`/`not_applicable`/`none`；
+`nested_archives` 为 `checked`/`partial`/`not_checked`）、
+`fail_on`（本次门禁阈值）、`policy`（策略预设）、
+`nested`（`checked`/`unchecked` 计数）、条目统计与 `findings[]`（每条含
 `code`、`severity`、`entry` 与本地化说明；`ENCODING_LEGACY`
 另带推测编码解码的 `preview` 与 `encoding` 审计字段）。JSON
 字段名恒英文，值随 `--lang zh|en`。完整字段以 README 的
@@ -88,16 +98,18 @@ English; consumers must tolerate unknown fields and codes.
 | `1` | 未通过（拦截）：至少一项发现达到 `--fail-on`（默认 high/critical），**不要解压** / blocked — do not extract |
 | `2` | 用法/解析错误：参数错误、文件不可读、格式不支持或包损坏；什么都没验证过，应视为「未知」而非「安全」/ usage or parse error — unknown, not safe |
 
-MCP 工具 `check_archive`（可选 `fail_on` 参数，与 CLI
-`--fail-on` 相同）与 CLI 共用同一套检查、编号与结论
-（见 [mcp.md](mcp.md)），MCP 只是传输层。
+MCP 工具 `check_archive`（可选 `fail_on`/`policy`/`nested`/
+`nested_depth` 参数，与 CLI 相同）与 CLI 共用同一套检查、编号
+与结论（见 [mcp.md](mcp.md)），MCP 只是传输层，且没有解压工具。
 
 ## 诚实边界 / Honest limits
 
-- 只看结构，不查文件内容（ZIP 符号链接目标、加密条目内容、
-  单文件 gzip 内层、嵌套包内容都看不到/未查，已在上表与
-  `coverage` 中注明）。ZIP 只查中央目录声明值、不验 CRC；
-  TAR 大小是声明值；gzip/tar.gz 大小是实测解压流、CRC 已校验。
+- 只看结构，不查文件内容恶意性（ZIP 符号链接目标、加密条目
+  内容看不到；嵌套包默认递归查结构，超限/读不了的如实报未查，
+  见上表与 `coverage`）。顶层 ZIP 只查中央目录声明值、不验 CRC
+  （嵌套体读出并验 CRC）；TAR 大小是声明值；gzip/tar.gz 大小是
+  实测解压流、CRC 已校验。ZIP/TAR 内嵌套包靠扩展名+魔数识别，
+  伪装成非压缩包名字的内层包不递归。
 - `.tar.gz`/`.tgz` 全量体检（内存流式解压、不落盘；尾部垃圾/
   拼接第二归档拒绝，退出码 2；解压流 4 GiB 上限）。bzip2/xz/
   zstd 压缩 TAR、RAR、7z 明确报 `UNSUPPORTED_FORMAT`，绝不
@@ -107,9 +119,11 @@ MCP 工具 `check_archive`（可选 `fail_on` 参数，与 CLI
 - ok 只表示「没触发 archive-check/1 的检查」，不构成安全背书；
   来源不可信的包，即使 ok 也应先在隔离环境处理。
 
-Structure only, contents unchecked (see `coverage`); `.tar.gz` is
-fully vetted in memory, other compressed TAR/RAR/7z is reported,
-never silently passed; ok is not a safety endorsement.
+Structure only, contents not scanned for malware (nested
+archives are recursively structure-checked by default; see
+`coverage`); `.tar.gz` is fully vetted in memory, other
+compressed TAR/RAR/7z is reported, never silently passed; ok is
+not a safety endorsement.
 
 ## 规范套件 / The vet spec suite
 
