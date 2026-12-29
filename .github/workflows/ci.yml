@@ -23,7 +23,7 @@ permissions:
 
 concurrency:
   group: ci-${{ inputs.tag || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false  # rerun/dispatch 同组互取消曾堵 v0.5.0 Release
 
 env:
   CARGO_TERM_COLOR: always
