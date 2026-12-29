@@ -39,7 +39,7 @@
         "bundleMediaFramework": false
       }
     },
-    "longDescription": "把 ZIP/TAR 压缩包拖进来，解压前只读体检路径穿越、链接逃逸、解压炸弹、双扩展名伪装与中文乱码。永不解压、不改原文件、不上传。",
+    "longDescription": "把 ZIP/TAR/.tar.gz 压缩包拖进来，解压前只读体检路径穿越、链接逃逸、解压炸弹、双扩展名伪装与中文乱码。永不解压落盘、不改原文件、不上传。",
     "macOS": {
       "signingIdentity": "-"
     },

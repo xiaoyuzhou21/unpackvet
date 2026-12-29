@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![xiaoyuzhou21/unpackvet MCP server](https://glama.ai/mcp/servers/xiaoyuzhou21/unpackvet/badges/score.svg)](https://glama.ai/mcp/servers/xiaoyuzhou21/unpackvet)
 
-**约 676 KiB · 只读 · ZIP + TAR + `.tar.gz`/`.tgz` + 单文件 gzip · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**约 680 KiB · 只读 · ZIP + TAR + `.tar.gz`/`.tgz` + 单文件 gzip · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
 `unpackvet` 是一个小巧、只读的解压前检查工具，面向 ZIP、TAR
 （未压缩与 `.tar.gz`/`.tgz`）和单文件 gzip。`.tar.gz` 只在内存里
@@ -82,7 +82,7 @@ JSON 新增 `status`/`coverage`/`fail_on`，`ENCODING_LEGACY` 另带
 （GBK/Big5/Shift_JIS/EUC-KR）、特殊文件/setuid/链接写穿检查、
 MCP 服务器模式（`unpackvet mcp`，只读工具 `check_archive`，见
 [docs/mcp.md](docs/mcp.md)）、界面双语（`--lang zh|en`，默认跟随
-locale）延续。二进制体积 692,304 字节（约 676 KiB），本机 Linux
+locale）延续。二进制体积 696,512 字节（约 680 KiB），本机 Linux
 x86_64 release 构建实测（2026-12-29）；其他平台会有差异。
 
 ## 安装
@@ -151,7 +151,7 @@ $ unpackvet check examples/evil.zip
    文件: inner.zip
    修复建议: 解压后对里面的包再跑一次 unpackvet check
 
-（unpackvet 只读检查结构，没有解压、没有写任何文件；ok 不等于安全。）
+（unpackvet 只读检查结构，tar.gz/gzip 只在内存里流式过一遍、不解压落盘、没写任何文件；ok 不等于安全。）
 $ echo $?
 1
 ```
@@ -206,12 +206,14 @@ unpackvet check examples/evil.zip --json
   `"block"`、退出码为 `2`——请先按退出码分支。
 - `status`：`"no_structural_findings"`（无结构发现——不等于安全）、
   `"structural_findings_present"`（有结构发现）或 `"not_checked"`
-  （没查成：用法/解析错误）。
+  （没查成：不支持格式或用法/解析错误）。
 - `coverage`：实际查了什么，防止把 `ok` 误读成「安全」。
   `structure`/`contents`/`crc`/`nested_archives`/`sizes` 五项，
   取值如 `checked`、`not_checked`、`outer_only`（单文件 gzip 的
   结构）、`declared_only`（ZIP/TAR 的大小是声明值）、
   `measured_stream`（gzip/tar.gz 的大小是实测解压流）、
+  `partial`/`measured_partial`（膨胀比已证超限或触 4 GiB 上限提前
+  停止，此时 `crc` 为 `not_checked`）、
   `not_applicable`（TAR 无 CRC）、`none`（没查成）。
   文件内容与嵌套包内容目前恒为 `not_checked`。
 - `fail_on`：本次门禁阈值（`--fail-on`，默认 `"high"`）。

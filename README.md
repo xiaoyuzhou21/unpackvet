@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![xiaoyuzhou21/unpackvet MCP server](https://glama.ai/mcp/servers/xiaoyuzhou21/unpackvet/badges/score.svg)](https://glama.ai/mcp/servers/xiaoyuzhou21/unpackvet)
 
-**~676 KiB · read-only · ZIP + TAR + `.tar.gz`/`.tgz` + single-file gzip · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**~680 KiB · read-only · ZIP + TAR + `.tar.gz`/`.tgz` + single-file gzip · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
 `unpackvet` is a small, read-only pre-extraction checker for ZIP, TAR
 (uncompressed and `.tar.gz`/`.tgz`) and single-file gzip archives.
@@ -99,7 +99,7 @@ special-file/setuid/link-through checks, MCP server mode
 (`unpackvet mcp`, read-only `check_archive` tool; see
 [docs/mcp.md](docs/mcp.md)) and the bilingual interface
 (`--lang zh|en`, locale-following by default) carry over.
-Binary size: 692,304 bytes (~676 KiB), measured on a local
+Binary size: 696,512 bytes (~680 KiB), measured on a local
 Linux x86_64 release build (2026-12-29). Other platforms will differ.
 
 ## Install
@@ -232,13 +232,16 @@ Field notes:
   on the exit code first.
 - `status`: `"no_structural_findings"` (no structural findings — not
   the same as safe), `"structural_findings_present"`, or
-  `"not_checked"` (usage/parse error; nothing was checked).
+  `"not_checked"` (unsupported format or usage/parse error; nothing
+  was checked).
 - `coverage`: what was actually checked, so `ok` cannot be misread
   as "safe": `structure`/`contents`/`crc`/`nested_archives`/`sizes`,
   with values such as `checked`, `not_checked`, `outer_only`
   (single-file gzip structure), `declared_only` (ZIP/TAR sizes are
   declared values), `measured_stream` (gzip/tar.gz sizes measured
-  from the decompressed stream), `not_applicable` (TAR has no CRC),
+  from the decompressed stream), `partial`/`measured_partial` (a
+  proven bomb ratio or the 4 GiB cap stopped the stream early;
+  `crc` is then `not_checked`), `not_applicable` (TAR has no CRC),
   `none` (not checked). File contents and nested-archive contents
   are currently always `not_checked`.
 - `fail_on`: the gate threshold used for this report (`--fail-on`,

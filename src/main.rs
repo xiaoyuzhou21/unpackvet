@@ -278,7 +278,9 @@ impl Report {
     }
     /// Explicit status that cannot be misread as "safe".
     fn status(&self) -> &'static str {
-        if self.findings.is_empty() {
+        if self.exit_override.is_some() || matches!(self.format, "unsupported" | "unknown") {
+            "not_checked"
+        } else if self.findings.is_empty() {
             "no_structural_findings"
         } else {
             "structural_findings_present"
@@ -626,7 +628,11 @@ fn main() -> ExitCode {
             ExitCode::from(0)
         }
         Cli::Error(msg, lang) => {
-            eprintln!("{}: {msg}", pick(lang, "用法错误", "usage error"));
+            eprintln!(
+                "{}: {}",
+                pick(lang, "用法错误", "usage error"),
+                sanitize_terminal(&msg)
+            );
             ExitCode::from(2)
         }
         Cli::Run(opts) => ExitCode::from(run(&opts)),
@@ -726,7 +732,11 @@ fn parse_error(opts: &Opts, msg: &str) -> u8 {
     if opts.json {
         println!("{}", error_report_json(&opts.file, msg));
     } else {
-        eprintln!("{}: {msg}", pick(opts.lang, "没法检查", "cannot check"));
+        eprintln!(
+            "{}: {}",
+            pick(opts.lang, "没法检查", "cannot check"),
+            sanitize_terminal(msg)
+        );
         eprintln!(
             "{}",
             pick(
@@ -942,7 +952,7 @@ fn gzip_fname(data: &[u8], lang: Lang) -> Result<Option<String>, String> {
         }
     }
     if flg & 0x02 != 0 {
-        need(pos, 2)?; // FHCRC（不校验，声明值体检）
+        need(pos, 2)?; // FHCRC 占位；真校验在 inflate::gzip_header 里做
     }
     Ok(fname.filter(|n| !n.is_empty()))
 }
@@ -968,6 +978,15 @@ fn inspect_gzip(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<R
         .unwrap_or(false);
 
     let mut parser = TarParser::new(lang);
+    // Ratio early-stop: decompressed bytes only grow and the
+    // compressed size is the whole file, so once the measured stream
+    // passes both the 10 MiB floor and max_ratio x file size, the
+    // final ratio is already proven over the limit. Stop there
+    // instead of inflating gigabytes just to confirm a bomb; the
+    // report then says plainly that the rest was not checked and
+    // CRC was not verified (coverage downgraded accordingly).
+    let mut seen: u64 = 0;
+    let mut bomb_early = false;
     // Never stop early just because the content is not a tar: the
     // whole stream (every member's CRC/ISIZE, trailing bytes) must
     // be verified before a single-file gzip may pass, otherwise a
@@ -975,8 +994,12 @@ fn inspect_gzip(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<R
     // Stopping is only safe once the parser has an error, because
     // that path already blocks with exit 2.
     let result = inflate::gunzip(data, MAX_DECOMPRESSED, |chunk| {
+        seen += chunk.len() as u64;
         parser.feed(chunk);
         if parser.error.is_some() {
+            inflate::Flow::Stop
+        } else if seen >= 10 * 1024 * 1024 && seen as f64 > max_ratio * data.len() as f64 {
+            bomb_early = true;
             inflate::Flow::Stop
         } else {
             inflate::Flow::Continue
@@ -984,6 +1007,9 @@ fn inspect_gzip(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<R
     });
     match result {
         Ok(stats) => {
+            if bomb_early {
+                return partial_bomb_report(file, data, &mut parser, seen, max_ratio, lang, true);
+            }
             if stats.stopped_early && parser.error.is_none() {
                 // Defensive: an unverified tail must never pass.
                 return Err(pick(
@@ -1095,51 +1121,16 @@ fn inspect_gzip(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<R
             if msg.contains("safety cap") {
                 // Decompressed past the cap: report what was seen so
                 // far plus a critical bomb finding instead of OOMing
-                // or silently passing. A non-tar single-file gzip
-                // past the cap is bomb evidence too, not a parse
-                // error to shrug at.
-                let (format, entries) = if parser.not_tar {
-                    let (mut entry, _) = parse_gzip(file, data, lang)?;
-                    entry.uncompressed = MAX_DECOMPRESSED;
-                    ("gzip", vec![entry])
-                } else {
-                    ("tar.gz", std::mem::take(&mut parser.entries))
-                };
-                let mut report = build_report(
+                // or silently passing.
+                return partial_bomb_report(
                     file,
-                    format,
-                    entries,
-                    Some(data.len() as u64),
+                    data,
+                    &mut parser,
+                    MAX_DECOMPRESSED,
                     max_ratio,
                     lang,
+                    false,
                 );
-                report.findings.push(Finding::new(
-                    Severity::Critical,
-                    "BOMB_RATIO",
-                    "",
-                    if lang.is_zh() {
-                        format!(
-                            "解压流超过 {} 安全上限仍未结束（压缩后仅 {}），像解压炸弹；只检查到截断处，未检查部分不等于没问题",
-                            human_size(MAX_DECOMPRESSED),
-                            human_size(data.len() as u64)
-                        )
-                    } else {
-                        format!(
-                            "the decompressed stream passed the {} safety cap without ending (compressed size only {}), like a decompression bomb; only the part up to the cut-off was checked — the rest is not cleared",
-                            human_size(MAX_DECOMPRESSED),
-                            human_size(data.len() as u64)
-                        )
-                    },
-                    pick(
-                        lang,
-                        "不要解压；确认来源和磁盘空间都万无一失再说",
-                        "do not extract; only reconsider once the source and free disk space are beyond doubt",
-                    ),
-                ));
-                report
-                    .findings
-                    .sort_by_key(|f| std::cmp::Reverse(f.severity));
-                return Ok(report);
             }
             if parser.not_tar && !named_tar && !fname_tar {
                 // Not a tar and the deflate stream itself is broken
@@ -1158,6 +1149,86 @@ fn inspect_gzip(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<R
             })
         }
     }
+}
+
+/// Report for a gzip stream stopped early (proven bomb ratio or the
+/// decompressed-size safety cap): only the part seen so far was
+/// checked, CRC/ISIZE were not verified, and coverage says so
+/// instead of claiming a full check.
+fn partial_bomb_report(
+    file: &str,
+    data: &[u8],
+    parser: &mut TarParser,
+    seen: u64,
+    max_ratio: f64,
+    lang: Lang,
+    ratio_proven: bool,
+) -> Result<Report, String> {
+    let (format, entries) = if parser.not_tar {
+        let (mut entry, _) = parse_gzip(file, data, lang)?;
+        entry.uncompressed = seen;
+        ("gzip", vec![entry])
+    } else {
+        ("tar.gz", std::mem::take(&mut parser.entries))
+    };
+    let mut report = build_report(
+        file,
+        format,
+        entries,
+        Some(data.len() as u64),
+        max_ratio,
+        lang,
+    );
+    report.coverage.crc = "not_checked";
+    report.coverage.sizes = "measured_partial";
+    if format == "tar.gz" {
+        report.coverage.structure = "partial";
+    }
+    let message = if ratio_proven {
+        if lang.is_zh() {
+            format!(
+                "解压流已膨胀超过上限 {:.0} 倍（压缩后 {}，已解出 {} 仍未结束），像解压炸弹；已提前停止，只检查到停止处，CRC 未校验，未检查部分不等于没问题",
+                max_ratio,
+                human_size(data.len() as u64),
+                human_size(seen)
+            )
+        } else {
+            format!(
+                "the decompressed stream already expands past the {:.0}x limit ({} compressed, {} out and still going), like a decompression bomb; stopped early — only the part up to the stop was checked, CRC was not verified, and the rest is not cleared",
+                max_ratio,
+                human_size(data.len() as u64),
+                human_size(seen)
+            )
+        }
+    } else if lang.is_zh() {
+        format!(
+            "解压流超过 {} 安全上限仍未结束（压缩后仅 {}），像解压炸弹；只检查到截断处，CRC 未校验，未检查部分不等于没问题",
+            human_size(seen),
+            human_size(data.len() as u64)
+        )
+    } else {
+        format!(
+            "the decompressed stream passed the {} safety cap without ending (compressed size only {}), like a decompression bomb; only the part up to the cut-off was checked, CRC was not verified — the rest is not cleared",
+            human_size(seen),
+            human_size(data.len() as u64)
+        )
+    };
+    report.findings.retain(|f| f.code != "BOMB_RATIO");
+    report.findings.push(Finding::new(
+        Severity::Critical,
+        "BOMB_RATIO",
+        "",
+        message,
+        pick(
+            lang,
+            "不要解压；确认来源和磁盘空间都万无一失再说",
+            "do not extract; only reconsider once the source and free disk space are beyond doubt",
+        ),
+    ));
+    report
+        .findings
+        .sort_by_key(|f| std::cmp::Reverse(f.severity));
+    Ok(report)
 }
 
 /// 单文件 gzip 外层条目：条目名取 FNAME（没有则取文件名的去 .gz
@@ -1759,6 +1830,11 @@ struct TarParser {
     lang: Lang,
     entries: Vec<Entry>,
     pending_pax: HashMap<String, String>,
+    /// Total key+value bytes held in pending_pax (bounded).
+    pending_pax_bytes: usize,
+    /// Every non-zero header seen, pax/longname included, so a flood
+    /// of extension headers cannot bypass the entry cap.
+    headers_seen: u64,
     pending_long_name: Option<String>,
     pending_long_link: Option<String>,
     zero_blocks: u32,
@@ -1795,6 +1871,8 @@ impl TarParser {
             lang,
             entries: Vec::new(),
             pending_pax: HashMap::new(),
+            pending_pax_bytes: 0,
+            headers_seen: 0,
             pending_long_name: None,
             pending_long_link: None,
             zero_blocks: 0,
@@ -1897,7 +1975,8 @@ impl TarParser {
         }
         self.saw_any = true;
         self.zero_blocks = 0;
-        if self.entries.len() as u64 >= MAX_ENTRIES {
+        self.headers_seen += 1;
+        if self.headers_seen > MAX_ENTRIES || self.entries.len() as u64 >= MAX_ENTRIES {
             self.error = Some(if lang.is_zh() {
                 format!("TAR 条目数超过安全上限 {MAX_ENTRIES}，拒绝解析")
             } else {
@@ -1990,7 +2069,43 @@ impl TarParser {
         } = header;
         match typeflag {
             b'x' | b'g' => {
+                // Bound pending pax state: a stream of extension
+                // headers with distinct keys must not grow memory
+                // without limit before any real entry arrives.
+                const MAX_PAX_KEYS: usize = 1024;
+                const MAX_PAX_BYTES: usize = 1024 * 1024;
+                if body.iter().filter(|&&b| b == b'\n').count() > MAX_PAX_KEYS {
+                    self.error = Some(
+                        pick(
+                            lang,
+                            "TAR pax 扩展头记录过多，拒绝解析",
+                            "TAR pax extended header has too many records; refusing to parse",
+                        )
+                        .into(),
+                    );
+                    return;
+                }
                 for (k, v) in parse_pax(&body) {
+                    let add = k.len() + v.len();
+                    let replaced = self
+                        .pending_pax
+                        .get(&k)
+                        .map(|old| k.len() + old.len())
+                        .unwrap_or(0);
+                    if (replaced == 0 && self.pending_pax.len() >= MAX_PAX_KEYS)
+                        || self.pending_pax_bytes + add - replaced > MAX_PAX_BYTES
+                    {
+                        self.error = Some(
+                            pick(
+                                lang,
+                                "TAR pax 待用扩展数据超过安全上限，拒绝解析",
+                                "pending TAR pax data exceeds the safety limit; refusing to parse",
+                            )
+                            .into(),
+                        );
+                        return;
+                    }
+                    self.pending_pax_bytes = self.pending_pax_bytes + add - replaced;
                     self.pending_pax.insert(k, v);
                 }
             }
@@ -2004,16 +2119,18 @@ impl TarParser {
             }
             _ => {
                 if let Some(p) = self.pending_pax.remove("path") {
+                    self.pending_pax_bytes = self.pending_pax_bytes.saturating_sub(4 + p.len());
                     name = p;
                 }
                 if let Some(p) = self.pending_pax.remove("linkpath") {
+                    self.pending_pax_bytes = self.pending_pax_bytes.saturating_sub(8 + p.len());
                     link_target = Some(p);
                 }
-                let eff_size = self
-                    .pending_pax
-                    .remove("size")
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .unwrap_or(size);
+                let size_pax = self.pending_pax.remove("size");
+                if let Some(v) = &size_pax {
+                    self.pending_pax_bytes = self.pending_pax_bytes.saturating_sub(4 + v.len());
+                }
+                let eff_size = size_pax.and_then(|s| s.parse::<u64>().ok()).unwrap_or(size);
                 if let Some(n) = self.pending_long_name.take() {
                     name = n;
                 }
@@ -2835,7 +2952,16 @@ fn human_size(n: u64) -> String {
 fn sanitize_terminal(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+        if c.is_control()
+            || matches!(
+                c,
+                '\u{061c}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{2069}'
+                    | '\u{feff}'
+            )
+        {
             out.push_str(&format!("\\u{{{:04X}}}", c as u32));
         } else {
             out.push(c);
@@ -2944,8 +3070,8 @@ fn report_human(r: &Report, lang: Lang) -> String {
     }
     out.push_str(pick(
         lang,
-        "\n（unpackvet 只读检查结构，没有解压、没有写任何文件；ok 不等于安全。）\n",
-        "\n(unpackvet checked structure read-only; it extracted nothing and wrote no files. ok does not mean safe.)\n",
+        "\n（unpackvet 只读检查结构，tar.gz/gzip 只在内存里流式过一遍、不解压落盘、没写任何文件；ok 不等于安全。）\n",
+        "\n(unpackvet checked structure read-only; tar.gz/gzip streams pass through memory only, nothing was extracted to disk or written. ok does not mean safe.)\n",
     ));
     out
 }

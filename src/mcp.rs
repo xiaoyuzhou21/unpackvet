@@ -113,8 +113,8 @@ fn text_content(text: String, is_error: bool) -> Value {
 fn tools_list(lang: Lang) -> Value {
     let description = pick(
         lang,
-        "解压前只读体检一个 ZIP / TAR / .tar.gz / 单文件 gzip 压缩包，返回与 CLI --json 相同的报告（verdict: ok/warn/block 与 findings）。只读：不解压、不写文件、不执行任何东西。verdict 为 block 不要解压；isError 表示没查成，同样不要解压。ok 不等于安全。",
-        "Read-only pre-extraction check of one ZIP / TAR / .tar.gz / single-file gzip archive; returns the same report as the CLI --json (verdict ok/warn/block plus findings). Read-only: never extracts, writes, or executes anything. On verdict block do not extract; isError means unchecked — also do not extract. ok does not mean safe.",
+        "解压前只读体检一个 ZIP / TAR / .tar.gz / 单文件 gzip 压缩包，返回与 CLI --json 相同的报告（verdict: ok/warn/block 与 findings）。只读：不解压落盘（tar.gz/gzip 只在内存流式过一遍）、不写文件、不执行任何东西。verdict 为 block 不要解压；isError 表示没查成，同样不要解压。ok 不等于安全。",
+        "Read-only pre-extraction check of one ZIP / TAR / .tar.gz / single-file gzip archive; returns the same report as the CLI --json (verdict ok/warn/block plus findings). Read-only: never extracts to disk (tar.gz/gzip streams pass through memory only), writes, or executes anything. On verdict block do not extract; isError means unchecked — also do not extract. ok does not mean safe.",
     );
     let path_desc = pick(
         lang,

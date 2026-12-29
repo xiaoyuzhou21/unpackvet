@@ -79,16 +79,21 @@ fn run_args_env(args: &[&str], envs: Option<&[(&str, &str)]>) -> (i32, String, S
 // ---------------------------------------------------------------------------
 
 fn crc32(data: &[u8]) -> u32 {
-    let mut crc: u32 = 0xFFFF_FFFF;
-    for &b in data {
-        crc ^= b as u32;
+    let mut table = [0u32; 256];
+    for (i, slot) in table.iter_mut().enumerate() {
+        let mut c = i as u32;
         for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0xEDB8_8320
+            c = if c & 1 != 0 {
+                (c >> 1) ^ 0xEDB8_8320
             } else {
-                crc >> 1
+                c >> 1
             };
         }
+        *slot = c;
+    }
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc = table[((crc ^ b as u32) & 0xff) as usize] ^ (crc >> 8);
     }
     !crc
 }
@@ -1376,4 +1381,59 @@ fn gzip_fhcrc_verified() {
     let (code, stdout, _) = run_unpackvet("hi.txt.gz", &bad, &["--json"]);
     assert_eq!(code, 2, "{stdout}");
     assert!(stdout.contains("FHCRC"), "{stdout}");
+}
+
+#[test]
+fn pax_flood_bounded() {
+    // A stream of pax extension headers with distinct keys and no
+    // real entry must hit the pending-pax cap, not grow unbounded.
+    let mut entries = Vec::new();
+    for i in 0..1100 {
+        entries.push(T {
+            name: "pax_header".to_string(),
+            typeflag: b'x',
+            link: String::new(),
+            body: pax_record(&format!("k{i}"), "v"),
+            prefix: String::new(),
+            mode: b"0000644\0",
+        });
+    }
+    entries.push(t("ok.txt", b"x"));
+    let bytes = build_tar(&entries);
+    let (code, stdout, _) = run_unpackvet("paxflood.tar", &bytes, &["--json"]);
+    assert_eq!(code, 2, "{stdout}");
+    assert!(stdout.contains("pax"), "{stdout}");
+}
+
+#[test]
+fn bomb_ratio_early_stop_coverage_honest() {
+    // Ratio proven over the limit mid-stream: stop early, block, and
+    // coverage must not claim CRC was checked.
+    let bytes = build_gzip_bomb(200_000);
+    let (code, stdout, _) = run_unpackvet("big.bin.gz", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("BOMB_RATIO"), "{stdout}");
+    assert!(stdout.contains("\"crc\":\"not_checked\""), "{stdout}");
+    assert!(
+        stdout.contains("\"sizes\":\"measured_partial\""),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn human_report_tar_gz_label_and_error_sanitized() {
+    let tar = build_tar(&[t("ok.txt", b"hello")]);
+    let bytes = build_gzip(None, &tar, None);
+    let (code, stdout, _) = run_unpackvet("bundle.tar.gz", &bytes, &[]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("TAR.GZ"), "{stdout}");
+    assert!(stdout.contains("不解压落盘"), "{stdout}");
+    // Unknown command carrying ESC: stderr must not emit raw ESC.
+    let (code, _, stderr) = run_args(&["evil\u{1b}[31mcmd"]);
+    assert_eq!(code, 2);
+    assert!(!stderr.contains('\u{1b}'), "raw ESC leaked: {stderr:?}");
+    // Unsupported format: status is not_checked, never a pass shape.
+    let (code, stdout, _) = run_unpackvet("x.7z", b"7z\xbc\xaf\x27\x1c....", &["--json"]);
+    assert_eq!(code, 2, "{stdout}");
+    assert!(stdout.contains("\"status\":\"not_checked\""), "{stdout}");
 }

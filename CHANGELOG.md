@@ -25,7 +25,14 @@ version bump and an explicit entry here.
   `.tar.gz`/`.tgz` 全量体检：手写 inflate 只在内存里流式解压
   （不落盘、不写文件），逐成员校验 CRC32/ISIZE/FHCRC，条目按
   TAR 全量检查；尾部垃圾/拼接第二归档拒绝（退出码 2），解压流
-  4 GiB 安全上限、超限报 critical `BOMB_RATIO`。
+  4 GiB 安全上限、超限报 critical `BOMB_RATIO`。膨胀比在流中途
+  已证超限（>10 MiB 且 >上限×压缩大小）时提前停止，`coverage`
+  如实降级（`structure: partial`、`crc: not_checked`、
+  `sizes: measured_partial`）；pax 待用数据有总量上限
+  （1024 键 / 1 MiB），扩展头计入条目上限。A proven bomb ratio
+  stops the stream early with honestly downgraded `coverage`;
+  pending pax data is capped (1024 keys / 1 MiB) and extension
+  headers count toward the entry cap.
 - `--fail-on info|warn|high|critical` (default `high`): findings at
   or above the level make `verdict` `block` and exit 1. The MCP
   `check_archive` tool gains the matching optional `fail_on`
