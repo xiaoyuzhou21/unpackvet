@@ -2482,7 +2482,12 @@ mod tests {
             .unwrap()
             .is_empty());
         assert!(normalize_components("CON.txt", Policy::Strict, Lang::En).is_err());
+        // On Windows itself reserved names are refused under every
+        // policy; elsewhere only strict/windows policies refuse them.
+        #[cfg(not(windows))]
         assert!(normalize_components("CON.txt", Policy::Default, Lang::En).is_ok());
+        #[cfg(windows)]
+        assert!(normalize_components("CON.txt", Policy::Default, Lang::En).is_err());
         assert_eq!(parse_size("512MiB"), Some(512 * 1024 * 1024));
         assert_eq!(parse_size("1024"), Some(1024));
         assert_eq!(parse_size("2G"), Some(2 * 1024 * 1024 * 1024));

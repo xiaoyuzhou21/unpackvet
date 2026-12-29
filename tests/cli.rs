@@ -1878,8 +1878,19 @@ fn extract_duplicates_case_reserved_and_self_overwrite() {
     assert_eq!(code, 1, "{stdout}");
     let _ = fs::remove_dir_all(&dir);
     let (code, stdout, _, dir, dest) = run_extract("case.zip", &bytes, &["--policy", "linux"]);
-    assert_eq!(code, 0, "{stdout}");
-    assert!(dest.join("Readme.txt").exists() && dest.join("README.txt").exists());
+    // linux policy permits case variants; only a case-sensitive
+    // filesystem can actually hold both (macOS/Windows defaults
+    // cannot, and extract must fail cleanly there instead).
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(code, 0, "{stdout}");
+        assert!(dest.join("Readme.txt").exists() && dest.join("README.txt").exists());
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        assert!(code == 1 || code == 2, "{code} {stdout}");
+        assert!(!dest.exists(), "{stdout}");
+    }
     let _ = fs::remove_dir_all(&dir);
 
     let bytes = build_zip(&[z("CON.txt", b"x")]);
@@ -1887,8 +1898,18 @@ fn extract_duplicates_case_reserved_and_self_overwrite() {
     assert_eq!(code, 1, "{stdout}");
     let _ = fs::remove_dir_all(&dir);
     let (code, stdout, _, dir, dest) = run_extract("con.zip", &bytes, &[]);
-    assert_eq!(code, 0, "{stdout}");
-    assert!(dest.join("CON.txt").exists());
+    // Default policy allows CON.txt except on Windows itself, where
+    // reserved names are always refused.
+    #[cfg(not(windows))]
+    {
+        assert_eq!(code, 0, "{stdout}");
+        assert!(dest.join("CON.txt").exists());
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(code, 1, "{stdout}");
+        assert!(!dest.exists());
+    }
     let _ = fs::remove_dir_all(&dir);
 
     // Entry that would overwrite the archive itself.
