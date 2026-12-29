@@ -35,9 +35,10 @@
 
 use crate::inflate;
 use crate::{
-    human_size, inspect_full, is_absolute_path, json_str, pick, read_archive_once, reread_handle,
-    sanitize_terminal, zip_local_data_range, Budget, Cli, Entry, Finding, InspectOpts, Lang,
-    NestedOpts, Policy, Report, RunState, Severity, VERSION, WINDOWS_RESERVED,
+    human_size, inspect_full, is_absolute_path, is_invisible_char, json_str, pick,
+    read_archive_once, reread_handle, sanitize_terminal, zip_local_data_range, Budget, Cli, Entry,
+    Finding, InspectOpts, Lang, NestedOpts, Policy, Report, RunState, Severity, VERSION,
+    WINDOWS_RESERVED,
 };
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -480,13 +481,14 @@ fn normalize_components(name: &str, policy: Policy, lang: Lang) -> Result<Vec<St
             "absolute path; refusing to extract",
         ));
     }
-    if name
-        .chars()
-        .any(|c| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-    {
+    if name.chars().any(|c| {
+        c.is_control()
+            || is_invisible_char(c)
+            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }) {
         return Err(bad(
-            "文件名含控制/双向文本字符，拒绝解压",
-            "name contains control/bidi characters; refusing to extract",
+            "文件名含控制/双向文本/不可见字符，拒绝解压",
+            "name contains control/bidi/invisible characters; refusing to extract",
         ));
     }
     let strict_names = matches!(policy, Policy::Strict | Policy::Windows) || cfg!(windows);

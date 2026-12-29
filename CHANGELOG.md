@@ -10,6 +10,32 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.4.1] — 2026-12-29
+
+### Added
+
+- **`INVISIBLE_CHARS` check (high).** Entry names containing
+  invisible format characters — zero-width space (U+200B), BOM
+  (U+FEFF), soft hyphen (U+00AD), word joiner and invisible
+  operators (U+2060–U+2064), deprecated format controls
+  (U+206A–U+206F), Mongolian vowel separator (U+180E) and
+  deprecated tag characters (U+E0001, U+E0020–U+E007F) — now block
+  at the default `--fail-on high`: the displayed name is not the
+  real name and may disguise the type or impersonate another file.
+  ZWNJ/ZWJ (real joining in Persian/Arabic names and emoji
+  sequences), direction marks and variation selectors stay
+  unflagged. `extract` hard-refuses these names, the human report
+  escapes them as `\u{XXXX}`, and SARIF gains the matching rule.
+
+### Fixed
+
+- **Windows reserved-name list completed.** `CONIN$`/`CONOUT$`
+  (console device names) and the superscript-digit forms
+  `COM¹`–`COM³` / `LPT¹`–`LPT³` from Microsoft's naming guidance
+  now trip `WINDOWS_RESERVED` (and strict-policy `extract`
+  refusal) like `CON`/`COM1` already did. `COM0`/`LPT0` remain
+  unflagged, as before.
+
 ## [0.4.0] — 2026-12-29
 
 ### Added

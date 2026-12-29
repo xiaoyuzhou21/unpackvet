@@ -54,6 +54,7 @@ unpackvet check suspicious.tar.gz --fail-on warn   # 更严门禁 / stricter gat
 | `CASE_COLLISION` | high | 两条目仅大小写不同，大小写不敏感文件系统上会冲突 / case-only name collision |
 | `BIDI_SPOOF` | high | 文件名含双向文本控制符（U+202A–U+202E、U+2066–U+2069），可视觉调换扩展名；U+200E/U+200F 不报 / bidi control chars in name |
 | `CONTROL_CHARS` | high | 文件名含控制字符（如 ESC），终端列出可注入转义序列 / control chars in name |
+| `INVISIBLE_CHARS` | high | 文件名含不可见格式字符（U+200B/U+FEFF/U+00AD/U+2060–U+2064/U+206A–U+206F/U+180E/标签字符），显示名≠真名；U+200C/U+200D 连接与方向标记不报；extract 硬拒绝 / invisible format chars in name; ZWNJ/ZWJ and direction marks not flagged |
 | `UNSUPPORTED_FORMAT` | high，退出码 2 | bzip2/xz/zstd 压缩 TAR、RAR、7z 等明确报告，不假装检查过 / unsupported format, reported not passed |
 | `SYMLINK` | warn；目标逃逸包外时 high | 符号链接条目（ZIP 目标真读数据区解析、按链接目录解析 `..`）/ symlink entry, ZIP target read from data region |
 | `SYMLINK_UNVERIFIED` / `HARDLINK_UNVERIFIED` | high | 链接目标读不出/无法验证，不假定指向包内 / link target unverifiable, treated as escaping |
@@ -69,7 +70,7 @@ unpackvet check suspicious.tar.gz --fail-on warn   # 更严门禁 / stricter gat
 | `BUDGET_EXCEEDED` | high | 资源预算超限（输入/条目/深度/链接/发现/报告/时间/校验输出），超限部分未查完、阻断 / resource budget exceeded, blocked |
 | `UNSUPPORTED_ENTRY` | warn | 不认识的条目类型（如 TAR 稀疏文件）/ unrecognised entry type |
 | `DUPLICATE_ENTRY` | warn | 同一条目路径出现多次，后者静默覆盖前者 / duplicate entry path |
-| `WINDOWS_RESERVED` | warn | Windows 保留设备名、非法字符、或以空格/点结尾 / Windows-reserved or illegal name |
+| `WINDOWS_RESERVED` | warn | Windows 保留设备名（CON/PRN/AUX/NUL/CONIN$/CONOUT$/COM1–9/LPT1–9/上标 COM¹–³、LPT¹–³）、非法字符、或以空格/点结尾 / Windows-reserved or illegal name |
 | `ENCODING_LEGACY` | warn | ZIP 条目名非 ASCII 且未标 UTF-8（或标了却非法），启发式推测 GBK/Big5/Shift_JIS/EUC-KR 并在消息里报推测编码，解码展示，另带 `encoding` 审计字段（`raw_hex`/`guess`/`confidence`/`alternatives`，confidence 是启发式分数非概率）；合法 UTF-8 漏标也会报并明说（已知误报形态），短名推测可能猜错 / legacy-encoded name, guessed-encoding preview with auditable `encoding` field |
 
 ## JSON 报告与退出码 / JSON report & exit codes

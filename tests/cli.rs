@@ -549,6 +549,49 @@ fn bidi_spoof_and_control_chars_blocked() {
 }
 
 #[test]
+fn invisible_chars_blocked_joiners_allowed() {
+    // Zero-width space / BOM / soft hyphen render as nothing: the
+    // displayed name is not the real name.
+    for name in [
+        "invoice\u{200b}.pdf",
+        "setup\u{feff}.txt",
+        "rep\u{00ad}ort.txt",
+        "a\u{2060}b.txt",
+        "x\u{e0041}y.txt", // deprecated tag character
+    ] {
+        let bytes = build_zip(&[z(name, b"x")]);
+        let (code, stdout, _) = run_unpackvet("inv.zip", &bytes, &["--json"]);
+        assert_eq!(code, 1, "{name:?} must block (high): {stdout}");
+        assert!(
+            stdout.contains("\"code\":\"INVISIBLE_CHARS\""),
+            "{name:?}: {stdout}"
+        );
+        // extract hard-refuses the same names, writing nothing.
+        let (code, stdout, _, dir, dest) = run_extract("inv.zip", &bytes, &[]);
+        assert_eq!(code, 1, "{name:?}: {stdout}");
+        assert!(!dest.exists(), "{name:?}: {stdout}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+    // Human report escapes the invisible char instead of hiding it.
+    let bytes = build_zip(&[z("invoice\u{200b}.pdf", b"x")]);
+    let (code, stdout, _) = run_unpackvet("inv.zip", &bytes, &[]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\\u{200B}"), "{stdout}");
+
+    // ZWJ/ZWNJ are real joining (emoji sequences, Persian names) and
+    // must not be flagged.
+    for name in [
+        "family\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}.txt",
+        "می\u{200c}خواهم.txt",
+    ] {
+        let bytes = build_zip(&[z(name, b"x")]);
+        let (code, stdout, _) = run_unpackvet("join.zip", &bytes, &["--json"]);
+        assert_eq!(code, 0, "{name:?}: {stdout}");
+        assert!(!stdout.contains("INVISIBLE_CHARS"), "{name:?}: {stdout}");
+    }
+}
+
+#[test]
 fn bomb_ratio_and_max_ratio_flag() {
     // 中央目录声称 1 KiB → 20 MiB，膨胀约 20480 倍。
     let mut e = z("big.bin", &[0u8; 1024]);
@@ -698,16 +741,20 @@ fn windows_reserved_edge_cases() {
     // check, so "con .txt" is as reserved as "con.txt" — that used
     // to slip through with no finding at all.
     let flagged = [
-        "con.txt",      // lowercase stem still reserved
-        "CON",          // bare reserved name, no extension
-        "aux.",         // reserved stem + trailing dot
-        "con .txt",     // stem trailing space is stripped by Windows
-        "nul .log",     // same, another device name
-        "com1 .txt",    // same, numbered device
-        "dir/CON.txt",  // reserved name nested in a directory
-        "CON/file.txt", // reserved name as a directory component
-        "file.txt ",    // trailing space Windows silently strips
-        "file.",        // trailing dot Windows silently strips
+        "con.txt",       // lowercase stem still reserved
+        "CON",           // bare reserved name, no extension
+        "aux.",          // reserved stem + trailing dot
+        "con .txt",      // stem trailing space is stripped by Windows
+        "nul .log",      // same, another device name
+        "com1 .txt",     // same, numbered device
+        "dir/CON.txt",   // reserved name nested in a directory
+        "CON/file.txt",  // reserved name as a directory component
+        "CONIN$",        // console input device (RtlIsDosDeviceName_U)
+        "conout$.txt",   // console output device, with extension
+        "COM\u{b9}.txt", // superscript-digit device form (Microsoft list)
+        "lpt\u{b3}",     // ditto, printer
+        "file.txt ",     // trailing space Windows silently strips
+        "file.",         // trailing dot Windows silently strips
     ];
     for name in flagged {
         let bytes = build_zip(&[z(name, b"x")]);

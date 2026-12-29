@@ -42,7 +42,7 @@ strict` be the extraction step.
 
 Drag a ZIP/TAR/gzip archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, legacy-encoding filename mojibake. The app never extracts and never modifies the file (controlled extraction is CLI-only: `unpackvet extract --policy strict`).
 
-**[⬇️ Download the desktop app (v0.4.0, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.4.0)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
+**[⬇️ Download the desktop app (v0.4.1, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.4.1)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
 
 ## Install (one line / let your AI do it / manual)
 
@@ -94,6 +94,12 @@ unpackvet covers two slices of the archive workflow: the
 
 ## Status
 
+v0.4.1 — **invisible-character names blocked** (new high
+`INVISIBLE_CHARS`: zero-width space/BOM/soft hyphen/tag chars in a
+name; ZWNJ/ZWJ joining and direction marks stay unflagged;
+`extract` hard-refuses them) and the **Windows reserved-name list
+completed** (`CONIN$`/`CONOUT$`, superscript `COM¹`–`COM³`/
+`LPT¹`–`LPT³`).
 v0.4.0 — **ZIP symlink targets really resolved** (escaping or
 unverifiable targets are high and block by default),
 **`check --verify-data` deep verification** (local/central header
@@ -251,7 +257,7 @@ can waive**:
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.4.0
+- uses: xiaoyuzhou21/unpackvet@v0.4.1
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -313,7 +319,7 @@ unpackvet check examples/evil.zip --json --lang en
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -422,9 +428,10 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 | `CRC_MISMATCH`             | high     | A nested ZIP entry's CRC32 does not match its content (corrupt or tampered). In `extract`, any entry CRC mismatch aborts with cleanup. |
 | `UNSUPPORTED_ENTRY`        | warn     | Unrecognised entry type (e.g. TAR sparse file / volume label); extractors handle these inconsistently, and `extract` refuses them. |
 | `DUPLICATE_ENTRY`          | warn     | The same entry path appears more than once; later copies silently overwrite earlier ones. |
-| `WINDOWS_RESERVED`         | warn     | Name is a Windows reserved device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`), contains Windows-illegal characters, or ends in a space/dot Windows will strip (a trailing space on the stem counts too, e.g. `con .txt`). |
+| `WINDOWS_RESERVED`         | warn     | Name is a Windows reserved device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, superscript `COM¹`–`COM³`/`LPT¹`–`LPT³`, `CONIN$`/`CONOUT$`), contains Windows-illegal characters, or ends in a space/dot Windows will strip (a trailing space on the stem counts too, e.g. `con .txt`). |
 | `BIDI_SPOOF`               | high     | Name contains bidirectional-text controls (U+202A–U+202E, U+2066–U+2069, e.g. RTLO) that can visually swap the displayed extension. Direction marks U+200E/U+200F are not flagged — they are normal in RTL-language filenames. |
 | `CONTROL_CHARS`            | high     | Name contains control characters (e.g. ESC) — terminal-escape injection when listed, and an illegal/odd name after extraction. |
+| `INVISIBLE_CHARS`          | high     | Name contains invisible format characters (zero-width space U+200B, U+FEFF, soft hyphen, word joiner, deprecated tag/format chars) — the displayed name is not the real name and may disguise the type or impersonate another file. ZWNJ/ZWJ (real joining in Persian/Arabic names, emoji sequences) and direction marks are not flagged. `extract` hard-refuses these names. |
 | `LOCAL_HEADER_MISMATCH` | high (`--verify-data`) | ZIP local header disagrees with the central directory (name/method/encryption/CRC/sizes); different tools may extract different contents (parser-differential smuggle). |
 | `SIZE_MISMATCH` / `DATA_CORRUPT` / `DATA_UNVERIFIED` | high (`--verify-data`) | Actual decompressed size differs from declared / deflate stream corrupt or trailing bytes / method cannot be deep-verified. |
 | `BUDGET_EXCEEDED` | high | Resource budget exceeded (input/entries/depth/links/findings/report size/time/verify output): the over-limit part was not fully checked; truncation/stop is stated and blocks — never a silent ok. |
@@ -492,9 +499,10 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
   is a high `BUDGET_EXCEEDED` and blocks (truncation/stop is stated);
   an unfinished check is never reported as a pass.
 - **Terminal injection is flagged and escaped in the human report:**
-  names containing control characters trip `CONTROL_CHARS` (high)
-  and bidi controls trip `BIDI_SPOOF` (high); the human report
-  escapes control/bidi-control characters as `\u{001B}` instead of
+  names containing control characters trip `CONTROL_CHARS` (high),
+  bidi controls trip `BIDI_SPOOF` (high) and invisible format
+  characters trip `INVISIBLE_CHARS` (high); the human report
+  escapes control/bidi/invisible characters as `\u{001B}` instead of
   printing them raw into your terminal. JSON still carries the raw
   value (escaped per JSON rules). Prefer `--json` in scripts.
 - **The demo page is a simplified subset** of the CLI rules (ZIP

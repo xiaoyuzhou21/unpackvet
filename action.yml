@@ -30,7 +30,7 @@ inputs:
     required: false
     default: ""
   version:
-    description: "unpackvet release to download, e.g. v0.4.0. Empty = latest release. 要下载的版本，空=最新。"
+    description: "unpackvet release to download, e.g. v0.4.1. Empty = latest release. 要下载的版本，空=最新。"
     required: false
     default: ""
   lang:

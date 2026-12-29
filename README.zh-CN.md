@@ -34,7 +34,7 @@ CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入�
 
 把 ZIP / TAR / tar.gz 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码文件名乱码。App 只读、永不解压落盘、不改原文件（受控解压仅 CLI：`unpackvet extract --policy strict`）。
 
-**[⬇️ 下载桌面 App（v0.4.0，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.4.0)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
+**[⬇️ 下载桌面 App（v0.4.1，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.4.1)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
 
 ## 安装（一键 / 让 AI 装 / 手动）
 
@@ -79,6 +79,10 @@ unpackvet 覆盖压缩包工作流的两个切片：**解压前检查**（`check
 
 ## 状态
 
+v0.4.1——**不可见字符文件名阻断**（新增 high 级 `INVISIBLE_CHARS`：
+零宽空格/BOM/软连字符/标签字符藏进文件名；ZWNJ/ZWJ 连接与方向标记
+不误报；`extract` 硬拒绝），**Windows 保留名补全**（`CONIN$`/
+`CONOUT$`、上标 `COM¹`–`COM³`/`LPT¹`–`LPT³`）。
 v0.4.0——**ZIP 符号链接目标真解析**（逃逸或无法验证均为高级别、
 默认阻断）、**`check --verify-data` 深度校验**（本地头/中央目录
 一致性、逐条实际大小+CRC32，真实字节记入 `coverage`/`verify_data`）、
@@ -210,7 +214,7 @@ unpackvet extract release.tar.gz --to ./out --policy strict --json
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.4.0
+- uses: xiaoyuzhou21/unpackvet@v0.4.1
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -265,7 +269,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -365,9 +369,10 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
 | `CRC_MISMATCH`             | high   | 嵌套 ZIP 条目 CRC32 与内容对不上（损坏或被篡改）。`extract` 时任何条目 CRC 对不上都会中止并清理。 |
 | `UNSUPPORTED_ENTRY`        | warn   | 不认识的条目类型（如 TAR 稀疏文件/卷标）；各解压工具处理不一致，`extract` 拒绝这类条目。 |
 | `DUPLICATE_ENTRY`          | warn   | 同一条目路径出现多次，后者会静默覆盖前者。                               |
-| `WINDOWS_RESERVED`         | warn   | 文件名是 Windows 保留设备名（`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`）、含 Windows 非法字符，或以 Windows 会剥掉的空格/点结尾（词干尾空格也算，如 `con .txt`）。 |
+| `WINDOWS_RESERVED`         | warn   | 文件名是 Windows 保留设备名（`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`、上标 `COM¹`–`COM³`/`LPT¹`–`LPT³`、`CONIN$`/`CONOUT$`）、含 Windows 非法字符，或以 Windows 会剥掉的空格/点结尾（词干尾空格也算，如 `con .txt`）。 |
 | `BIDI_SPOOF`               | high   | 文件名含双向文本控制符（U+202A–U+202E、U+2066–U+2069，如 RTLO），能把显示的扩展名视觉调换。方向标记 U+200E/U+200F 不报——在 RTL 语言文件名里是正常用法。 |
 | `CONTROL_CHARS`            | high   | 文件名含控制字符（如 ESC）——在终端列出时可注入转义序列，解压后也是非法/怪异名字。 |
+| `INVISIBLE_CHARS`          | high   | 文件名含不可见格式字符（零宽空格 U+200B、U+FEFF、软连字符、词连接符、已废弃标签/格式字符）——显示的名字不是真名，可能伪装类型或冒充同名文件。ZWNJ/ZWJ（波斯语/阿拉伯语姓名、emoji 序列的真实连接）与方向标记不报。`extract` 硬拒绝这类名字。 |
 | `LOCAL_HEADER_MISMATCH`    | high（`--verify-data`） | ZIP 本地头与中央目录不一致（名字/方法/加密标志/CRC/大小），不同工具可能解出不同内容（解析差异走私）。 |
 | `SIZE_MISMATCH` / `DATA_CORRUPT` / `DATA_UNVERIFIED` | high（`--verify-data`） | 实际解压大小与声明不一致 / deflate 流损坏或有尾随字节 / 压缩方法不支持深度校验。 |
 | `BUDGET_EXCEEDED`          | high   | 资源预算超限（输入/条目/深度/链接/发现数/报告大小/时间/深度校验输出）：超限部分没查完，截断或停止并阻断，绝不假 ok。 |
@@ -417,8 +422,9 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
   `--max-verify-output` 覆盖。超限一律报 high 级 `BUDGET_EXCEEDED`
   并阻断（报告截断/校验停止都会明说），绝不把没查完说成通过。
 - **终端注入会报、且人类报告会转义：** 含控制字符的文件名触发
-  `CONTROL_CHARS`（high）、双向控制符触发 `BIDI_SPOOF`（high）；
-  人类报告把控制/双向控制字符转义成 `\u{001B}` 形式显示，
+  `CONTROL_CHARS`（high）、双向控制符触发 `BIDI_SPOOF`（high）、
+  不可见格式字符触发 `INVISIBLE_CHARS`（high）；
+  人类报告把控制/双向/不可见字符转义成 `\u{001B}` 形式显示，
   不原样吐进终端。JSON 仍给原值（按 JSON 规则转义）；脚本里请用 `--json`。
 - **演示页是简化版**（只查 ZIP 中央目录），严重级可能与 CLI 不同；中文默认，可切换 English。
 

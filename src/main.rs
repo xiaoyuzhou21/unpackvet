@@ -3417,9 +3417,63 @@ const ARCHIVE_EXTS: &[&str] = &[
     "cab", "arj", "lz4",
 ];
 const WINDOWS_RESERVED: &[&str] = &[
-    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
-    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    "con",
+    "prn",
+    "aux",
+    "nul",
+    "conin$",
+    "conout$",
+    "com1",
+    "com2",
+    "com3",
+    "com4",
+    "com5",
+    "com6",
+    "com7",
+    "com8",
+    "com9",
+    "lpt1",
+    "lpt2",
+    "lpt3",
+    "lpt4",
+    "lpt5",
+    "lpt6",
+    "lpt7",
+    "lpt8",
+    "lpt9",
+    // Microsoft's naming guidance also reserves the superscript-digit
+    // forms COM¹–COM³ / LPT¹–LPT³; CONIN$/CONOUT$ are the console
+    // device names RtlIsDosDeviceName_U recognises (Python pathlib
+    // and Go treat the same set as reserved).
+    "com\u{b9}",
+    "com\u{b2}",
+    "com\u{b3}",
+    "lpt\u{b9}",
+    "lpt\u{b2}",
+    "lpt\u{b3}",
 ];
+
+/// Invisible format characters with no legitimate use in a filename:
+/// they render as nothing, so the displayed name differs from the
+/// real one (`invoice\u{200b}.pdf`, a BOM hiding inside a name) and
+/// two visually identical names can be different files. Deliberately
+/// excluded: U+200C/U+200D (ZWNJ/ZWJ — real joining in Persian/Arabic
+/// names and emoji sequences), U+200E/U+200F/U+061C direction marks
+/// (normal in RTL filenames), and variation selectors (emoji
+/// presentation). Those stay unflagged, like BIDI_SPOOF's marks.
+pub(crate) fn is_invisible_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}'          // soft hyphen
+            | '\u{180e}'    // Mongolian vowel separator (format since Unicode 7)
+            | '\u{200b}'    // zero-width space
+            | '\u{2060}'..='\u{2064}' // word joiner + invisible operators
+            | '\u{206a}'..='\u{206f}' // deprecated format controls
+            | '\u{feff}'    // BOM / zero-width no-break space
+            | '\u{e0001}'   // language tag (deprecated)
+            | '\u{e0020}'..='\u{e007f}' // tag characters (deprecated)
+    )
+}
 
 fn extensions(name: &str) -> Vec<String> {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
@@ -3626,6 +3680,26 @@ fn build_report(
                     lang,
                     "不要解压这个包；正规的包不会在文件名里放控制字符",
                     "do not extract this archive; legitimate archives do not put control characters in entry names",
+                ),
+            ));
+        }
+        // 不可见格式字符（零宽空格/BOM/软连字符等）：显示出来的名字
+        // 和真实名字不一样，两个看起来一样的文件可能是两个文件。
+        // ZWNJ/ZWJ 与方向标记是正常用法，不报（见 is_invisible_char）。
+        if name.chars().any(is_invisible_char) {
+            findings.push(Finding::new(
+                Severity::High,
+                "INVISIBLE_CHARS",
+                name.clone(),
+                pick(
+                    lang,
+                    "文件名含不可见字符（如零宽空格 U+200B、U+FEFF），显示出来的名字和真实名字不一样，可能伪装类型或冒充同名文件",
+                    "the entry name contains invisible characters (e.g. zero-width space U+200B, U+FEFF); the displayed name is not the real name and may disguise the type or impersonate another file",
+                ),
+                pick(
+                    lang,
+                    "不要按显示的名字判断；来源不可信就不要解压、不要打开，让发送方改名重发",
+                    "do not judge by the displayed name; if the source is untrusted, do not extract or open it — ask the sender to rename and resend",
                 ),
             ));
         }
@@ -5163,13 +5237,13 @@ fn sanitize_terminal(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         if c.is_control()
+            || is_invisible_char(c)
             || matches!(
                 c,
                 '\u{061c}'
-                    | '\u{200b}'..='\u{200f}'
+                    | '\u{200c}'..='\u{200f}'
                     | '\u{2028}'..='\u{202e}'
-                    | '\u{2060}'..='\u{2069}'
-                    | '\u{feff}'
+                    | '\u{2065}'..='\u{2069}'
             )
         {
             out.push_str(&format!("\\u{{{:04X}}}", c as u32));
@@ -5495,6 +5569,11 @@ const SARIF_RULES: &[(&str, &str, &str)] = &[
     (
         "CONTROL_CHARS",
         "Control characters in entry name (terminal injection)",
+        "error",
+    ),
+    (
+        "INVISIBLE_CHARS",
+        "Invisible format characters in entry name (displayed name is not the real name)",
         "error",
     ),
     (

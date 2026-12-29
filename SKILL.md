@@ -67,7 +67,7 @@ and do not extract first and check later.
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "file": "downloads.zip",
   "format": "zip",
   "entries": 128,
@@ -171,6 +171,7 @@ and do not extract first and check later.
 | `ENCODING_LEGACY` | warn | Show `preview`; ask/confirm filename encoding for extraction. |
 | `BIDI_SPOOF` | high | Block; displayed name/extension may be visually swapped (RTLO). |
 | `CONTROL_CHARS` | high | Block; control characters in name (terminal injection). |
+| `INVISIBLE_CHARS` | high | Block; invisible format characters in name — displayed name is not the real name. |
 
 ## MCP mode
 
