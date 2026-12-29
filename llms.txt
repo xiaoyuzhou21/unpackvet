@@ -20,6 +20,6 @@
 - Language: interface is bilingual — `--lang zh|en` (explicit wins;
   otherwise locale LC_ALL > LC_MESSAGES > LANG, zh means Chinese).
   JSON field names stay English.
-- MCP: `unpackvet mcp` (stdio, read-only tool check_archive, optional fail_on; block/isError = do not extract). Docs: docs/mcp.md (中文+English).
-- Formats: ZIP, TAR, .tar.gz/.tgz (in-memory streaming check, never extracted to disk) and single-file gzip (outer layer only). RAR/7z and bzip2/xz/zstd-compressed TAR are unsupported (UNSUPPORTED_FORMAT, exit 2). Gate threshold: `--fail-on info|warn|high|critical` (default high); JSON reports status/coverage/fail_on — ok does not mean safe.
+- MCP: `unpackvet mcp` (stdio, read-only tool check_archive, optional fail_on/policy; block/isError = do not extract). Docs: docs/mcp.md (中文+English).
+- Formats: ZIP, TAR, .tar.gz/.tgz (in-memory streaming check, never extracted to disk) and single-file gzip (outer layer only). RAR/7z and bzip2/xz/zstd-compressed TAR are unsupported (UNSUPPORTED_FORMAT, exit 2). Gate threshold: `--fail-on info|warn|high|critical` (default high) or `--policy default|strict-ci|windows|linux|agent|release` presets; `--sarif` emits SARIF 2.1.0; GitHub Action: `uses: xiaoyuzhou21/unpackvet@v0.2.0`; JSON reports status/coverage/fail_on/policy — ok does not mean safe.
 - Docs: README.md (English), README.zh-CN.md (简体中文).

@@ -157,6 +157,12 @@ jobs:
           "$bin" check examples/link.tar > /dev/null; test $? -eq 1
           set -e
           "$bin" check examples/normal.zip --json | grep -q '"verdict":"ok"'
+          "$bin" check examples/normal.zip --policy strict-ci --json | grep -q '"policy":"strict-ci"'
+          set +e
+          "$bin" check examples/evil.zip --sarif > sarif-out.txt; test $? -eq 1
+          set -e
+          grep -q '"version":"2.1.0"' sarif-out.txt
+          grep -q '"ruleId":"PATH_TRAVERSAL"' sarif-out.txt
           # Bilingual interface smoke (avoid matching UTF-8 with BSD grep
           # under the C locale: assert the English headings are gone).
           "$bin" --help --lang en | grep -q 'USAGE'
@@ -217,6 +223,12 @@ jobs:
           "$bin" check examples/link.tar > /dev/null; test $? -eq 1
           set -e
           "$bin" check examples/normal.zip --json | grep -q '"verdict":"ok"'
+          "$bin" check examples/normal.zip --policy strict-ci --json | grep -q '"policy":"strict-ci"'
+          set +e
+          "$bin" check examples/evil.zip --sarif > sarif-out.txt; test $? -eq 1
+          set -e
+          grep -q '"version":"2.1.0"' sarif-out.txt
+          grep -q '"ruleId":"PATH_TRAVERSAL"' sarif-out.txt
           # Bilingual interface smoke (avoid matching UTF-8 with BSD grep
           # under the C locale: assert the English headings are gone).
           "$bin" --help --lang en | grep -q 'USAGE'
@@ -348,9 +360,9 @@ jobs:
           cat > release-notes.md <<'EOF'
           ## 中文
 
-          **解压前先体检。** 只读检查 ZIP、TAR、.tar.gz/.tgz 与单文件 gzip：路径穿越（Zip-Slip）、链接逃逸、解压炸弹比例、双扩展名伪装、RTLO 双向文本伪装、控制字符，以及没标 UTF-8 的老式编码文件名乱码（GBK/Big5/Shift_JIS/EUC-KR 推断，带解码预览）。约 680 KiB，JSON + 退出码供 agent/CI 做门禁。不是解压器、不是杀毒软件——**ok ≠ 安全**。
+          **解压前先体检。** 只读检查 ZIP、TAR、.tar.gz/.tgz 与单文件 gzip：路径穿越（Zip-Slip）、链接逃逸、解压炸弹比例、双扩展名伪装、RTLO 双向文本伪装、控制字符，以及没标 UTF-8 的老式编码文件名乱码（GBK/Big5/Shift_JIS/EUC-KR 推断，带解码预览）。约 699 KiB，JSON + 退出码供 agent/CI 做门禁。不是解压器、不是杀毒软件——**ok ≠ 安全**。
 
-          本版更新：`.tar.gz`/`.tgz` 全量体检落地——手写 inflate 流式解压只在内存里过一遍（不落盘、不写文件），逐成员校验 CRC32/ISIZE，尾部垃圾与拼接的第二个归档拒绝放行，条目按 TAR 全量检查；单文件 gzip 改为整流校验+实测大小（伪造 ISIZE 现在报损坏）。JSON 新增 `status`/`coverage`/`fail_on` 与编码推断审计字段（`findings[].encoding`），新增 `--fail-on` 阈值（MCP 同步）；人类报告与错误输出转义控制字符，不再把原始 ESC 吐进终端；膨胀比已证超限时提前停止且 coverage 如实降级，pax 待用数据有总量上限。桌面 App 安装包与命令行版在同一个 Release（本页，dmg/setup.exe/deb/AppImage，未签名）。
+          本版更新：SARIF 2.1.0 输出（`--sarif`，供 GitHub code scanning）、策略预设 `--policy default|strict-ci|windows|linux|agent|release`（打包门禁阈值/膨胀比/个别发现级别，MCP 同步 `policy`，JSON 新增 `policy` 字段），以及 GitHub Action 入口（`uses: xiaoyuzhou21/unpackvet@v0.2.0`，下载二进制并验 SHA256 后跑门禁）。v0.1.8 的 `.tar.gz`/`.tgz` 全量体检（内存流式 inflate、逐成员 CRC32/ISIZE/FHCRC、尾部垃圾/拼接第二归档拒绝、膨胀比早停、pax 上限）与 `status`/`coverage`/`fail_on`/编码审计字段延续。桌面 App 安装包与命令行版在同一个 Release（本页，dmg/setup.exe/deb/AppImage，未签名）。
 
           ## 下载
 
@@ -373,9 +385,9 @@ jobs:
 
           ## English
 
-          **Vet an archive before you extract it.** Read-only pre-extraction checker for ZIP, TAR, .tar.gz/.tgz and single-file gzip: path traversal (Zip-Slip), escaping symlinks/hardlinks, decompression-bomb ratios, double-extension disguises, RTLO filename spoofing, control characters, and legacy-encoding filename mojibake (GBK/Big5/Shift_JIS/EUC-KR guess) with a decoded preview. ~680 KiB, JSON + exit codes so agents/CI can gate on it. Not an extractor, not antivirus — **ok ≠ safe**.
+          **Vet an archive before you extract it.** Read-only pre-extraction checker for ZIP, TAR, .tar.gz/.tgz and single-file gzip: path traversal (Zip-Slip), escaping symlinks/hardlinks, decompression-bomb ratios, double-extension disguises, RTLO filename spoofing, control characters, and legacy-encoding filename mojibake (GBK/Big5/Shift_JIS/EUC-KR guess) with a decoded preview. ~699 KiB, JSON + exit codes so agents/CI can gate on it. Not an extractor, not antivirus — **ok ≠ safe**.
 
-          What's new: full `.tar.gz`/`.tgz` vetting — a hand-written inflate streams the archive through memory only (never written to disk), verifies CRC32/ISIZE per gzip member, rejects trailing garbage and glued-on second archives, and vets entries as TAR; single-file gzip is now whole-stream verified with measured size (a forged ISIZE now reports corruption). JSON gains `status`/`coverage`/`fail_on` plus auditable encoding-guess fields (`findings[].encoding`); new `--fail-on` threshold (also in MCP); the human report and error output escape control characters instead of emitting raw ESC to your terminal; a proven bomb ratio stops the stream early with honestly downgraded coverage, and pending pax data is capped. Desktop app installers ship on this same release page (dmg/setup.exe/deb/AppImage, unsigned).
+          What's new: SARIF 2.1.0 output (`--sarif`, for GitHub code scanning), policy presets `--policy default|strict-ci|windows|linux|agent|release` (bundling gate threshold, ratio ceiling and per-code severity adjustments; MCP gains the matching `policy`, JSON gains a `policy` field), and a GitHub Action entry point (`uses: xiaoyuzhou21/unpackvet@v0.2.0`, downloads the binary, verifies SHA256, runs the gate). Full `.tar.gz`/`.tgz` vetting from v0.1.8 (in-memory streaming inflate, per-member CRC32/ISIZE/FHCRC, trailing-garbage/glued-archive refusal, bomb-ratio early stop, pax caps) and the `status`/`coverage`/`fail_on`/encoding-audit fields carry over. Desktop app installers ship on this same release page (dmg/setup.exe/deb/AppImage, unsigned).
 
           Downloads: see the table above （下载）. Verify with `sha256sum -c SHA256SUMS.txt`, then `chmod +x` the binary on Linux/macOS. Or build from source: `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked` or `cargo install unpackvet` from crates.io (may lag this release).
 

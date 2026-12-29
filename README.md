@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![xiaoyuzhou21/unpackvet MCP server](https://glama.ai/mcp/servers/xiaoyuzhou21/unpackvet/badges/score.svg)](https://glama.ai/mcp/servers/xiaoyuzhou21/unpackvet)
 
-**~680 KiB · read-only · ZIP + TAR + `.tar.gz`/`.tgz` + single-file gzip · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**~699 KiB · read-only · ZIP + TAR + `.tar.gz`/`.tgz` + single-file gzip · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
 `unpackvet` is a small, read-only pre-extraction checker for ZIP, TAR
 (uncompressed and `.tar.gz`/`.tgz`) and single-file gzip archives.
@@ -35,7 +35,7 @@ exit code before any extraction step.
 
 Drag a ZIP/TAR/gzip archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, legacy-encoding filename mojibake. Never extracts, never modifies the file.
 
-**[⬇️ Download the desktop app (v0.1.8, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.1.8)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
+**[⬇️ Download the desktop app (v0.2.0, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.2.0)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
 
 ## Install (one line / let your AI do it / manual)
 
@@ -83,7 +83,12 @@ unpackvet replaces exactly one slice of the archive workflow: the
 
 ## Status
 
-v0.1.8 — full `.tar.gz`/`.tgz` vetting (in-memory streaming
+v0.2.0 — SARIF 2.1.0 output (`--sarif`, for GitHub code scanning),
+policy presets (`--policy default|strict-ci|windows|linux|agent|release`,
+bundling gate threshold, ratio ceiling and per-code severity
+adjustments; MCP `check_archive` gains the matching `policy`), and a
+GitHub Action entry point (`uses: xiaoyuzhou21/unpackvet@v0.2.0`).
+v0.1.8 added full `.tar.gz`/`.tgz` vetting (in-memory streaming
 decompression, never to disk; per-member CRC32/ISIZE/FHCRC
 verification; trailing garbage / glued second archive refused;
 4 GiB decompressed-stream safety cap); single-file gzip now
@@ -99,7 +104,7 @@ special-file/setuid/link-through checks, MCP server mode
 (`unpackvet mcp`, read-only `check_archive` tool; see
 [docs/mcp.md](docs/mcp.md)) and the bilingual interface
 (`--lang zh|en`, locale-following by default) carry over.
-Binary size: 696,512 bytes (~680 KiB), measured on a local
+Binary size: 716,008 bytes (~699 KiB), measured on a local
 Linux x86_64 release build (2026-12-29). Other platforms will differ.
 
 ## Install
@@ -126,15 +131,17 @@ your device. The demo implements a simplified subset of the CLI rules.
 ## Usage
 
 ```sh
-unpackvet check <file> [--json] [--max-ratio N] [--fail-on LEVEL] [--lang zh|en]
+unpackvet check <file> [--json|--sarif] [--policy PRESET] [--max-ratio N] [--fail-on LEVEL] [--lang zh|en]
 unpackvet mcp [--lang zh|en]   # MCP server (stdio, read-only check_archive)
 ```
 
 | Option          | Meaning                                                                 |
 | --------------- | ----------------------------------------------------------------------- |
 | `--json`        | Emit machine-readable JSON (single line) instead of the human report.   |
-| `--max-ratio N` | Flag entries/archives whose uncompressed:compressed ratio exceeds `N`. Default 100; only entries (or archives) with at least 10 MiB uncompressed are flagged. |
-| `--fail-on LEVEL` | Findings at or above this severity fail the gate (`verdict` `block`, exit `1`): `info\|warn\|high\|critical`, default `high`. |
+| `--sarif`       | Emit SARIF 2.1.0 (rules = finding codes; levels error/warning/note) for GitHub code scanning and similar. `--format human\|json\|sarif` is equivalent. Exit codes unchanged; parse errors emit a failed-invocation SARIF log, never a pass shape. |
+| `--policy PRESET` | Policy preset `default\|strict-ci\|windows\|linux\|agent\|release`: bundles the gate threshold, ratio ceiling and per-code severity adjustments (table below). Explicit `--fail-on`/`--max-ratio` override the preset. The report echoes `policy`. |
+| `--max-ratio N` | Flag entries/archives whose uncompressed:compressed ratio exceeds `N`. Default follows the preset (100 for `default`); only entries (or archives) with at least 10 MiB uncompressed are flagged. |
+| `--fail-on LEVEL` | Findings at or above this severity fail the gate (`verdict` `block`, exit `1`): `info\|warn\|high\|critical`, default follows the preset (`high` for `default`). |
 | `--lang zh\|en` | Interface language for help, the human report and errors. Explicit `--lang` wins (any position); without it the locale decides (`LC_ALL` > `LC_MESSAGES` > `LANG`; containing `zh` means Chinese, otherwise English). JSON field names always stay English; JSON values follow the language. |
 
 ### Exit codes
@@ -144,6 +151,31 @@ unpackvet mcp [--lang zh|en]   # MCP server (stdio, read-only check_archive)
 | `0`  | Checked: no findings at or above `--fail-on` (default `high`; warnings may exist). |
 | `1`  | Blocked: at least one finding at or above `--fail-on` (default `high`/`critical`). Do not extract. |
 | `2`  | Usage or parse error: bad arguments, unreadable file, unsupported or corrupt archive. Nothing was verified — treat as "unknown", not "safe". |
+
+### Policy presets
+
+| Preset | `--fail-on` | `--max-ratio` | Severity adjustments |
+| --- | --- | --- | --- |
+| `default` | `high` | 100 | none |
+| `strict-ci` | `warn` | 50 | none (any warning blocks) |
+| `windows` | `high` | 100 | `WINDOWS_RESERVED`/`LONG_PATH`/`CASE_COLLISION` warn→high |
+| `linux` | `high` | 100 | `SYMLINK`/`HARDLINK` warn→high; `WINDOWS_RESERVED`/`LONG_PATH` warn→info |
+| `agent` | `warn` | 50 | `NESTED_ARCHIVE`/`GZIP_INNER_UNKNOWN`/`ENCODING_LEGACY`/`EXECUTABLE`/`ENCRYPTED` warn→high |
+| `release` | `warn` | 20 | `DUPLICATE_ENTRY`/`CASE_COLLISION`/`ENCODING_LEGACY`/`NESTED_ARCHIVE`/`GZIP_INNER_UNKNOWN` warn→high |
+
+### GitHub Action
+
+```yaml
+- uses: xiaoyuzhou21/unpackvet@v0.2.0
+  with:
+    path: dist/release.tar.gz
+    policy: strict-ci
+    sarif-file: unpackvet.sarif   # optional, e.g. for upload-sarif
+```
+
+The action downloads the release binary for the runner platform,
+verifies it against `SHA256SUMS.txt`, runs the gate, exposes
+`verdict`/`exit-code` outputs, and fails the step on exit 1/2.
 
 ### Example (human output, real capture)
 
@@ -190,7 +222,7 @@ unpackvet check examples/evil.zip --json --lang en
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.8",
+  "version": "0.2.0",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,

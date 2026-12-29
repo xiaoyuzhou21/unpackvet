@@ -1437,3 +1437,60 @@ fn human_report_tar_gz_label_and_error_sanitized() {
     assert_eq!(code, 2, "{stdout}");
     assert!(stdout.contains("\"status\":\"not_checked\""), "{stdout}");
 }
+
+#[test]
+fn policy_presets_and_sarif() {
+    // windows: WINDOWS_RESERVED warn -> high, blocks at default high.
+    let bytes = build_zip(&[z("con.txt", b"x")]);
+    let (code, stdout, _) = run_unpackvet("w.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"policy\":\"default\""), "{stdout}");
+    let (code, stdout, _) = run_unpackvet("w.zip", &bytes, &["--json", "--policy", "windows"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"policy\":\"windows\""), "{stdout}");
+    assert!(stdout.contains("\"severity\":\"high\""), "{stdout}");
+    // linux: same finding demoted to info, no warn verdict.
+    let (code, stdout, _) = run_unpackvet("w.zip", &bytes, &["--json", "--policy=linux"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"severity\":\"info\""), "{stdout}");
+    assert!(stdout.contains("\"verdict\":\"ok\""), "{stdout}");
+    // strict-ci: warn threshold blocks an executable warning;
+    // explicit --fail-on overrides the preset back.
+    let bytes = build_zip(&[z("setup.exe", b"MZ")]);
+    let (code, stdout, _) = run_unpackvet("s.zip", &bytes, &["--json", "--policy", "strict-ci"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"fail_on\":\"warn\""), "{stdout}");
+    let (code, _, _) = run_unpackvet(
+        "s.zip",
+        &bytes,
+        &["--json", "--policy", "strict-ci", "--fail-on", "critical"],
+    );
+    assert_eq!(code, 0);
+    // agent: nested archive escalated to high.
+    let bytes = build_zip(&[z("inner.zip", b"PK")]);
+    let (code, stdout, _) = run_unpackvet("n.zip", &bytes, &["--json", "--policy", "agent"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("NESTED_ARCHIVE"), "{stdout}");
+    // Bad policy is a usage error.
+    let (code, _, _) = run_unpackvet("n.zip", &bytes, &["--policy", "bogus"]);
+    assert_eq!(code, 2);
+    // SARIF: version, rules, result level/ruleId, properties.
+    let bytes = build_zip(&[z("../evil.txt", b"x")]);
+    let (code, stdout, _) = run_unpackvet("e.zip", &bytes, &["--sarif"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"version\":\"2.1.0\""), "{stdout}");
+    assert!(stdout.contains("\"ruleId\":\"PATH_TRAVERSAL\""), "{stdout}");
+    assert!(stdout.contains("\"level\":\"error\""), "{stdout}");
+    assert!(stdout.contains("\"partialFingerprints\""), "{stdout}");
+    assert!(stdout.contains("\"policy\":\"default\""), "{stdout}");
+    // --format sarif equivalent; --json+--sarif conflict is usage error.
+    let (code, stdout, _) = run_unpackvet("e.zip", &bytes, &["--format=sarif"]);
+    assert_eq!(code, 1, "{stdout}");
+    let (code, _, _) = run_unpackvet("e.zip", &bytes, &["--json", "--sarif"]);
+    assert_eq!(code, 2);
+    // Parse error in SARIF mode: failed invocation, not a pass.
+    let (code, stdout, _) = run_unpackvet("bad.zip", b"not a zip at all", &["--sarif"]);
+    assert_eq!(code, 2, "{stdout}");
+    assert!(stdout.contains("\"executionSuccessful\":false"), "{stdout}");
+    assert!(stdout.contains("\"status\":\"not_checked\""), "{stdout}");
+}

@@ -135,6 +135,91 @@ impl Severity {
     }
 }
 
+/// Policy presets: a named bundle of gate threshold, ratio ceiling
+/// and per-code severity adjustments for a use context. Explicit
+/// --fail-on / --max-ratio always override the preset values.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Policy {
+    Default,
+    StrictCi,
+    Windows,
+    Linux,
+    Agent,
+    Release,
+}
+
+impl Policy {
+    pub(crate) fn parse(v: &str) -> Option<Policy> {
+        match v.to_ascii_lowercase().as_str() {
+            "default" => Some(Policy::Default),
+            "strict-ci" => Some(Policy::StrictCi),
+            "windows" => Some(Policy::Windows),
+            "linux" => Some(Policy::Linux),
+            "agent" => Some(Policy::Agent),
+            "release" => Some(Policy::Release),
+            _ => None,
+        }
+    }
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Policy::Default => "default",
+            Policy::StrictCi => "strict-ci",
+            Policy::Windows => "windows",
+            Policy::Linux => "linux",
+            Policy::Agent => "agent",
+            Policy::Release => "release",
+        }
+    }
+    pub(crate) fn fail_on(self) -> Severity {
+        match self {
+            Policy::StrictCi | Policy::Agent | Policy::Release => Severity::Warn,
+            _ => Severity::High,
+        }
+    }
+    pub(crate) fn max_ratio(self) -> f64 {
+        match self {
+            Policy::StrictCi | Policy::Agent => 50.0,
+            Policy::Release => 20.0,
+            _ => DEFAULT_MAX_RATIO,
+        }
+    }
+    /// Severity adjustment for one finding code under this policy.
+    /// Escalations make context-critical warnings block at the
+    /// preset threshold; the linux preset demotes Windows-only
+    /// warnings to info so they do not warn on a Linux gate.
+    fn adjust(self, code: &str, sev: Severity) -> Severity {
+        let escalate: &[&str] = match self {
+            Policy::Windows => &["WINDOWS_RESERVED", "LONG_PATH", "CASE_COLLISION"],
+            Policy::Linux => &["SYMLINK", "HARDLINK"],
+            Policy::Agent => &[
+                "NESTED_ARCHIVE",
+                "GZIP_INNER_UNKNOWN",
+                "ENCODING_LEGACY",
+                "EXECUTABLE",
+                "ENCRYPTED",
+            ],
+            Policy::Release => &[
+                "DUPLICATE_ENTRY",
+                "CASE_COLLISION",
+                "ENCODING_LEGACY",
+                "NESTED_ARCHIVE",
+                "GZIP_INNER_UNKNOWN",
+            ],
+            _ => &[],
+        };
+        if escalate.contains(&code) && sev == Severity::Warn {
+            return Severity::High;
+        }
+        if self == Policy::Linux
+            && matches!(code, "WINDOWS_RESERVED" | "LONG_PATH")
+            && sev == Severity::Warn
+        {
+            return Severity::Info;
+        }
+        sev
+    }
+}
+
 /// Auditable encoding guess for ENCODING_LEGACY findings: the raw
 /// name bytes, the guessed encoding, a heuristic confidence in
 /// [0,1] (score-margin based, not a probability), and alternatives.
@@ -264,9 +349,20 @@ pub(crate) struct Report {
     /// Severity at/above which the gate fails (exit 1). Default
     /// high; --fail-on / MCP fail_on may move it.
     fail_on: Severity,
+    policy: &'static str,
 }
 
 impl Report {
+    /// Apply a policy preset: record it, adjust finding severities,
+    /// and set the gate threshold (explicit --fail-on wins).
+    pub(crate) fn apply_policy(&mut self, policy: Policy, explicit_fail_on: Option<Severity>) {
+        self.policy = policy.as_str();
+        self.fail_on = explicit_fail_on.unwrap_or_else(|| policy.fail_on());
+        for f in &mut self.findings {
+            f.severity = policy.adjust(f.code, f.severity);
+        }
+        self.findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
+    }
     fn verdict(&self) -> &'static str {
         if self.findings.iter().any(|f| f.severity >= self.fail_on) {
             "block"
@@ -306,7 +402,7 @@ const HELP_ZH: &str = "\
 unpackvet — 解压前体检（Archive preflight）
 
 用法:
-  unpackvet check <文件> [--json] [--max-ratio N] [--fail-on 级别] [--lang zh|en]
+  unpackvet check <文件> [--json|--sarif] [--policy 预设] [--max-ratio N] [--fail-on 级别] [--lang zh|en]
   unpackvet mcp [--lang zh|en]   MCP 服务器（stdio，只读工具 check_archive）
   unpackvet --help [--lang zh|en]
   unpackvet --version
@@ -327,8 +423,13 @@ unpackvet — 解压前体检（Archive preflight）
 
 选项:
   --json          输出 JSON（给脚本/agent 用）
-  --max-ratio N   解压膨胀比上限，超过视为疑似解压炸弹（默认 100）
-  --fail-on 级别  达到该级别即未通过/退出码 1：info|warn|high|critical（默认 high）
+  --sarif         输出 SARIF 2.1.0（给 GitHub code scanning 等用）
+  --format 格式   human|json|sarif（与 --json/--sarif 等价）
+  --policy 预设   策略预设：default|strict-ci|windows|linux|agent|release
+                  （打包门禁阈值/膨胀比/个别发现级别；显式 --fail-on/
+                  --max-ratio 优先于预设）
+  --max-ratio N   解压膨胀比上限，超过视为疑似解压炸弹（默认随预设，default 为 100）
+  --fail-on 级别  达到该级别即未通过/退出码 1：info|warn|high|critical（默认随预设，default 为 high）
   --lang zh|en    界面语言（默认跟随 locale）
 
 严重程度: 严重 critical > 高 high > 警告 warn > 提示 info。
@@ -347,7 +448,7 @@ const HELP_EN: &str = "\
 unpackvet — vet an archive before you extract it (archive preflight)
 
 USAGE:
-  unpackvet check <file> [--json] [--max-ratio N] [--fail-on LEVEL] [--lang zh|en]
+  unpackvet check <file> [--json|--sarif] [--policy PRESET] [--max-ratio N] [--fail-on LEVEL] [--lang zh|en]
   unpackvet mcp [--lang zh|en]   MCP server over stdio (read-only tool: check_archive)
   unpackvet --help [--lang zh|en]
   unpackvet --version
@@ -374,10 +475,18 @@ ABOUT:
 
 OPTIONS:
   --json          Emit JSON (for scripts/agents)
+  --sarif         Emit SARIF 2.1.0 (for GitHub code scanning etc.)
+  --format FMT    human|json|sarif (same as --json/--sarif)
+  --policy PRESET Policy preset: default|strict-ci|windows|linux|
+                  agent|release (bundles gate threshold, ratio
+                  ceiling and per-code severity adjustments;
+                  explicit --fail-on/--max-ratio win over the preset)
   --max-ratio N   Decompression-ratio ceiling; above it an entry or
-                  archive looks like a decompression bomb (default 100)
+                  archive looks like a decompression bomb
+                  (default follows the preset; 100 for default)
   --fail-on LEVEL Fail (exit 1) at or above this severity:
-                  info|warn|high|critical (default high)
+                  info|warn|high|critical (default follows the
+                  preset; high for default)
   --lang zh|en    Interface language (default: follow the locale)
 
 SEVERITY: critical > high > warn > info.
@@ -394,11 +503,19 @@ check, never written to disk), single-file gzip. Not supported: RAR,
 UNSUPPORTED_FORMAT, never pretended checked).
 ";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OutFormat {
+    Human,
+    Json,
+    Sarif,
+}
+
 struct Opts {
     file: String,
-    json: bool,
-    max_ratio: f64,
-    fail_on: Severity,
+    format: OutFormat,
+    max_ratio: Option<f64>,
+    fail_on: Option<Severity>,
+    policy: Policy,
     lang: Lang,
 }
 
@@ -492,13 +609,106 @@ fn parse_cli(args: &[String]) -> Cli {
         }
     }
     let mut file: Option<String> = None;
-    let mut json = false;
-    let mut max_ratio = DEFAULT_MAX_RATIO;
-    let mut fail_on = Severity::High;
+    let mut format: Option<OutFormat> = None;
+    let mut max_ratio: Option<f64> = None;
+    let mut fail_on: Option<Severity> = None;
+    let mut policy = Policy::Default;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "--json" => json = true,
+            "--json" | "--sarif" => {
+                let want = if args[i] == "--json" {
+                    OutFormat::Json
+                } else {
+                    OutFormat::Sarif
+                };
+                if format.is_some_and(|f| f != want) {
+                    return Cli::Error(
+                        pick(
+                            lang,
+                            "--json 与 --sarif 不能同时用，选一种输出格式",
+                            "--json and --sarif cannot be combined; pick one output format",
+                        )
+                        .into(),
+                        lang,
+                    );
+                }
+                format = Some(want);
+            }
+            "--format" => {
+                i += 1;
+                let parsed = args
+                    .get(i)
+                    .and_then(|v| match v.to_ascii_lowercase().as_str() {
+                        "human" => Some(OutFormat::Human),
+                        "json" => Some(OutFormat::Json),
+                        "sarif" => Some(OutFormat::Sarif),
+                        _ => None,
+                    });
+                match parsed {
+                    Some(f) => format = Some(f),
+                    None => {
+                        return Cli::Error(
+                            pick(
+                                lang,
+                                "--format 只接受 human|json|sarif",
+                                "--format expects human|json|sarif",
+                            )
+                            .into(),
+                            lang,
+                        )
+                    }
+                }
+            }
+            s if s.starts_with("--format=") => {
+                match s["--format=".len()..].to_ascii_lowercase().as_str() {
+                    "human" => format = Some(OutFormat::Human),
+                    "json" => format = Some(OutFormat::Json),
+                    "sarif" => format = Some(OutFormat::Sarif),
+                    _ => {
+                        return Cli::Error(
+                            pick(
+                                lang,
+                                "--format 只接受 human|json|sarif",
+                                "--format expects human|json|sarif",
+                            )
+                            .into(),
+                            lang,
+                        )
+                    }
+                }
+            }
+            "--policy" => {
+                i += 1;
+                match args.get(i).and_then(|v| Policy::parse(v)) {
+                    Some(v) => policy = v,
+                    None => {
+                        return Cli::Error(
+                            pick(
+                                lang,
+                                "--policy 只接受 default|strict-ci|windows|linux|agent|release",
+                                "--policy expects default|strict-ci|windows|linux|agent|release",
+                            )
+                            .into(),
+                            lang,
+                        )
+                    }
+                }
+            }
+            s if s.starts_with("--policy=") => match Policy::parse(&s["--policy=".len()..]) {
+                Some(v) => policy = v,
+                None => {
+                    return Cli::Error(
+                        pick(
+                            lang,
+                            "--policy 只接受 default|strict-ci|windows|linux|agent|release",
+                            "--policy expects default|strict-ci|windows|linux|agent|release",
+                        )
+                        .into(),
+                        lang,
+                    )
+                }
+            },
             "--help" | "-h" => return Cli::Help(lang),
             "--max-ratio" => {
                 i += 1;
@@ -514,7 +724,7 @@ fn parse_cli(args: &[String]) -> Cli {
                     );
                 };
                 match v.parse::<f64>() {
-                    Ok(n) if n > 0.0 && n.is_finite() => max_ratio = n,
+                    Ok(n) if n > 0.0 && n.is_finite() => max_ratio = Some(n),
                     _ => {
                         return Cli::Error(
                             if lang.is_zh() {
@@ -530,7 +740,7 @@ fn parse_cli(args: &[String]) -> Cli {
             s if s.starts_with("--max-ratio=") => {
                 let v = &s["--max-ratio=".len()..];
                 match v.parse::<f64>() {
-                    Ok(n) if n > 0.0 && n.is_finite() => max_ratio = n,
+                    Ok(n) if n > 0.0 && n.is_finite() => max_ratio = Some(n),
                     _ => {
                         return Cli::Error(
                             if lang.is_zh() {
@@ -546,7 +756,7 @@ fn parse_cli(args: &[String]) -> Cli {
             "--fail-on" => {
                 i += 1;
                 match args.get(i).and_then(|v| Severity::parse(v)) {
-                    Some(v) => fail_on = v,
+                    Some(v) => fail_on = Some(v),
                     None => {
                         return Cli::Error(
                             pick(
@@ -561,7 +771,7 @@ fn parse_cli(args: &[String]) -> Cli {
                 }
             }
             s if s.starts_with("--fail-on=") => match Severity::parse(&s["--fail-on=".len()..]) {
-                Some(v) => fail_on = v,
+                Some(v) => fail_on = Some(v),
                 None => {
                     return Cli::Error(
                         pick(
@@ -599,9 +809,10 @@ fn parse_cli(args: &[String]) -> Cli {
     match file {
         Some(file) => Cli::Run(Opts {
             file,
-            json,
+            format: format.unwrap_or(OutFormat::Human),
             max_ratio,
             fail_on,
+            policy,
             lang,
         }),
         None => Cli::Error(
@@ -641,13 +852,14 @@ fn main() -> ExitCode {
 }
 
 fn run(opts: &Opts) -> u8 {
-    match check_path(&opts.file, opts.max_ratio, opts.lang) {
+    let max_ratio = opts.max_ratio.unwrap_or_else(|| opts.policy.max_ratio());
+    match check_path(&opts.file, max_ratio, opts.lang) {
         Ok(mut report) => {
-            report.fail_on = opts.fail_on;
-            if opts.json {
-                println!("{}", report_json(&report));
-            } else {
-                print!("{}", report_human(&report, opts.lang));
+            report.apply_policy(opts.policy, opts.fail_on);
+            match opts.format {
+                OutFormat::Json => println!("{}", report_json(&report)),
+                OutFormat::Sarif => println!("{}", report_sarif(&report)),
+                OutFormat::Human => print!("{}", report_human(&report, opts.lang)),
             }
             report.exit_code()
         }
@@ -704,7 +916,7 @@ pub(crate) fn check_path(file: &str, max_ratio: f64, lang: Lang) -> Result<Repor
 
 /// Exit-2 JSON payload (CLI `--json` and MCP `isError` share it):
 /// a block-verdict report skeleton plus an `error` field.
-pub(crate) fn error_report_json(file: &str, msg: &str) -> String {
+pub(crate) fn error_report_json(file: &str, msg: &str, policy: Policy) -> String {
     let report = Report {
         file: file.to_string(),
         format: "unknown",
@@ -714,7 +926,8 @@ pub(crate) fn error_report_json(file: &str, msg: &str) -> String {
         findings: Vec::new(),
         exit_override: Some(2),
         coverage: coverage_for("unknown"),
-        fail_on: Severity::High,
+        fail_on: policy.fail_on(),
+        policy: policy.as_str(),
     };
     let mut s = report_json(&report);
     s = s.replace("\"verdict\":\"ok\"", "\"verdict\":\"block\"");
@@ -729,22 +942,28 @@ pub(crate) fn error_report_json(file: &str, msg: &str) -> String {
 
 /// 解析错误：退出码 2。--json 时仍输出合法 JSON，方便 agent 处理。
 fn parse_error(opts: &Opts, msg: &str) -> u8 {
-    if opts.json {
-        println!("{}", error_report_json(&opts.file, msg));
-    } else {
-        eprintln!(
-            "{}: {}",
-            pick(opts.lang, "没法检查", "cannot check"),
-            sanitize_terminal(msg)
-        );
-        eprintln!(
-            "{}",
-            pick(
-                opts.lang,
-                "（unpackvet 支持 ZIP、TAR、.tar.gz 与单文件 gzip；RAR/7z 等会明确报不支持）",
-                "(unpackvet supports ZIP, TAR, .tar.gz and single-file gzip; RAR/7z etc. are reported as unsupported)"
-            )
-        );
+    match opts.format {
+        OutFormat::Json => {
+            println!("{}", error_report_json(&opts.file, msg, opts.policy));
+        }
+        OutFormat::Sarif => {
+            println!("{}", error_report_sarif(&opts.file, msg, opts.policy));
+        }
+        OutFormat::Human => {
+            eprintln!(
+                "{}: {}",
+                pick(opts.lang, "没法检查", "cannot check"),
+                sanitize_terminal(msg)
+            );
+            eprintln!(
+                "{}",
+                pick(
+                    opts.lang,
+                    "（unpackvet 支持 ZIP、TAR、.tar.gz 与单文件 gzip；RAR/7z 等会明确报不支持）",
+                    "(unpackvet supports ZIP, TAR, .tar.gz and single-file gzip; RAR/7z etc. are reported as unsupported)"
+                )
+            );
+        }
     }
     2
 }
@@ -784,6 +1003,7 @@ fn inspect(file: &str, data: &[u8], max_ratio: f64, lang: Lang) -> Result<Report
             exit_override: Some(2),
             coverage: coverage_for("unsupported"),
             fail_on: Severity::High,
+            policy: "default",
             });
     }
     if is_zip(data) {
@@ -2923,6 +3143,7 @@ fn build_report(
         exit_override: None,
         coverage: coverage_for(format),
         fail_on: Severity::High,
+        policy: "default",
     }
 }
 
@@ -3116,6 +3337,7 @@ pub(crate) fn report_json(r: &Report) -> String {
         json_str(r.coverage.sizes)
     ));
     out.push_str(&format!(",\"fail_on\":{}", json_str(r.fail_on.as_str())));
+    out.push_str(&format!(",\"policy\":{}", json_str(r.policy)));
     out.push_str(",\"findings\":[");
     for (i, f) in r.findings.iter().enumerate() {
         if i > 0 {
@@ -3149,6 +3371,192 @@ pub(crate) fn report_json(r: &Report) -> String {
     }
     out.push_str("]}");
     out
+}
+
+// ---------------------------------------------------------------------------
+// SARIF 2.1.0 输出（GitHub code scanning 等消费）
+// ---------------------------------------------------------------------------
+
+/// (code, short description, default SARIF level). Codes are the
+/// archive-check/1 contract; descriptions stay English (SARIF rule
+/// metadata is tool documentation, result messages follow --lang).
+const SARIF_RULES: &[(&str, &str, &str)] = &[
+    (
+        "PATH_TRAVERSAL",
+        "Entry path escapes the extraction directory (Zip-Slip)",
+        "error",
+    ),
+    ("ABSOLUTE_PATH", "Entry path is absolute", "error"),
+    (
+        "SYMLINK",
+        "Symlink entry (high if target escapes)",
+        "warning",
+    ),
+    (
+        "HARDLINK",
+        "Hardlink entry (high if target escapes)",
+        "warning",
+    ),
+    (
+        "LINK_THROUGH",
+        "Entry sits under a symlinked directory",
+        "error",
+    ),
+    (
+        "SPECIAL_FILE",
+        "Device/FIFO/socket special file entry",
+        "error",
+    ),
+    ("SETUID", "Entry carries setuid/setgid bits", "error"),
+    (
+        "BOMB_RATIO",
+        "Decompression ratio over the limit (bomb signal)",
+        "error",
+    ),
+    (
+        "ENCRYPTED",
+        "Encrypted entry, contents cannot be verified",
+        "error",
+    ),
+    (
+        "DOUBLE_EXTENSION",
+        "Double-extension type disguise",
+        "error",
+    ),
+    ("CASE_COLLISION", "Entries differ only by case", "error"),
+    (
+        "UNSUPPORTED_FORMAT",
+        "Recognised but unsupported archive format",
+        "error",
+    ),
+    (
+        "GZIP_INNER_UNKNOWN",
+        "Single-file gzip, inner contents not checked",
+        "warning",
+    ),
+    (
+        "LONG_PATH",
+        "Path too long for Windows extraction",
+        "warning",
+    ),
+    ("EXECUTABLE", "Executable/script entry", "warning"),
+    (
+        "NESTED_ARCHIVE",
+        "Nested archive, contents not checked",
+        "warning",
+    ),
+    (
+        "DUPLICATE_ENTRY",
+        "Duplicate entry path overwrites earlier copy",
+        "warning",
+    ),
+    (
+        "WINDOWS_RESERVED",
+        "Windows reserved name or illegal characters",
+        "warning",
+    ),
+    (
+        "BIDI_SPOOF",
+        "Bidirectional-text controls spoof the displayed name",
+        "error",
+    ),
+    (
+        "CONTROL_CHARS",
+        "Control characters in entry name (terminal injection)",
+        "error",
+    ),
+    (
+        "ENCODING_LEGACY",
+        "Legacy-encoding filename may become mojibake",
+        "warning",
+    ),
+];
+
+fn sarif_level(sev: Severity) -> &'static str {
+    match sev {
+        Severity::Critical | Severity::High => "error",
+        Severity::Warn => "warning",
+        Severity::Info => "note",
+    }
+}
+
+fn sarif_driver() -> String {
+    let mut rules = String::new();
+    for (i, (code, desc, level)) in SARIF_RULES.iter().enumerate() {
+        if i > 0 {
+            rules.push(',');
+        }
+        rules.push_str(&format!(
+            "{{\"id\":{},\"name\":{},\"shortDescription\":{{\"text\":{}}},\"defaultConfiguration\":{{\"level\":{}}}}}",
+            json_str(code),
+            json_str(code),
+            json_str(desc),
+            json_str(level)
+        ));
+    }
+    format!(
+        "{{\"name\":\"unpackvet\",\"version\":{},\"informationUri\":\"https://github.com/xiaoyuzhou21/unpackvet\",\"rules\":[{}]}}",
+        json_str(VERSION),
+        rules
+    )
+}
+
+/// SARIF log for a completed check. The archive file is the artifact
+/// location; the offending entry rides in result properties (SARIF
+/// locations are file/region based and an archive entry has no line).
+pub(crate) fn report_sarif(r: &Report) -> String {
+    let mut results = String::new();
+    for (i, f) in r.findings.iter().enumerate() {
+        if i > 0 {
+            results.push(',');
+        }
+        // FNV-1a fingerprint over code+entry for stable dedup.
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in f.code.bytes().chain(f.entry.bytes()) {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        results.push_str(&format!(
+            "{{\"ruleId\":{},\"level\":{},\"message\":{{\"text\":{}}},\"locations\":[{{\"physicalLocation\":{{\"artifactLocation\":{{\"uri\":{}}}}}}}],\"partialFingerprints\":{{\"unpackvet/v1\":\"{:016x}\"}},\"properties\":{{\"entry\":{},\"severity\":{},\"suggestion\":{}}}}}",
+            json_str(f.code),
+            json_str(sarif_level(f.severity)),
+            json_str(&f.message),
+            json_str(&r.file),
+            hash,
+            json_str(&f.entry),
+            json_str(f.severity.as_str()),
+            json_str(&f.suggestion)
+        ));
+    }
+    format!(
+        "{{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{}}},\"results\":[{}],\"properties\":{{\"format\":{},\"entries\":{},\"verdict\":{},\"status\":{},\"fail_on\":{},\"policy\":{},\"coverage\":{{\"structure\":{},\"contents\":{},\"crc\":{},\"nested_archives\":{},\"sizes\":{}}}}}}}]}}",
+        sarif_driver(),
+        results,
+        json_str(r.format),
+        r.entries,
+        json_str(r.verdict()),
+        json_str(r.status()),
+        json_str(r.fail_on.as_str()),
+        json_str(r.policy),
+        json_str(r.coverage.structure),
+        json_str(r.coverage.contents),
+        json_str(r.coverage.crc),
+        json_str(r.coverage.nested_archives),
+        json_str(r.coverage.sizes)
+    )
+}
+
+/// SARIF log for the exit-2 class: no results, a failed invocation
+/// with the error as a tool execution notification. Nothing was
+/// checked — consumers must not read this as a pass.
+pub(crate) fn error_report_sarif(file: &str, msg: &str, policy: Policy) -> String {
+    format!(
+        "{{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{}}},\"invocations\":[{{\"executionSuccessful\":false,\"toolExecutionNotifications\":[{{\"level\":\"error\",\"message\":{{\"text\":{}}},\"locations\":[{{\"physicalLocation\":{{\"artifactLocation\":{{\"uri\":{}}}}}}}]}}]}}],\"results\":[],\"properties\":{{\"verdict\":\"block\",\"status\":\"not_checked\",\"policy\":{}}}}}]}}",
+        sarif_driver(),
+        json_str(msg),
+        json_str(file),
+        json_str(policy.as_str())
+    )
 }
 
 #[cfg(test)]

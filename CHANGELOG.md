@@ -10,6 +10,40 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-29
+
+### Added
+
+- SARIF 2.1.0 output: `--sarif` (or `--format human|json|sarif`)
+  emits a SARIF log whose rules are the archive-check/1 finding
+  codes (levels error/warning/note), with stable partial
+  fingerprints and verdict/status/coverage/policy in run
+  properties — for GitHub code scanning and similar consumers.
+  Exit codes are unchanged; the exit-2 class emits a
+  failed-invocation SARIF log (`executionSuccessful: false`,
+  `status: not_checked`), never a pass shape.
+  SARIF 2.1.0 输出：`--sarif`，规则为 finding code，供 GitHub
+  code scanning 等消费；退出码不变，解析错误输出失败 invocation。
+- Policy presets `--policy default|strict-ci|windows|linux|agent|release`:
+  each bundles a gate threshold (`--fail-on`), a ratio ceiling
+  (`--max-ratio`) and per-code severity adjustments (e.g. `windows`
+  escalates `WINDOWS_RESERVED`/`LONG_PATH`/`CASE_COLLISION` to
+  high; `linux` escalates link warnings and demotes Windows-only
+  warnings to info; `agent`/`release`/`strict-ci` fail on warn).
+  Explicit `--fail-on`/`--max-ratio` override the preset. JSON
+  reports gain a `policy` field; MCP `check_archive` gains the
+  matching optional `policy` argument (input and output schema).
+  策略预设 `--policy …`：打包门禁阈值/膨胀比/个别发现级别，
+  显式参数优先；JSON 新增 `policy`，MCP 同步可选 `policy`。
+- GitHub Action entry point (`action.yml`):
+  `uses: xiaoyuzhou21/unpackvet@v0.2.0` with `path`, optional
+  `policy`/`fail-on`/`max-ratio`/`sarif-file`/`version`/`lang`;
+  downloads the runner-platform release binary, verifies it
+  against `SHA256SUMS.txt`, exposes `verdict`/`exit-code` outputs
+  and fails the step on exit 1/2.
+  GitHub Action 入口：下载对应平台二进制并验 SHA256，跑门禁，
+  退出码 1/2 时步骤失败。
+
 ## [0.1.8] — 2026-12-29
 
 ### Added

@@ -1,0 +1,105 @@
+name: "unpackvet — vet archives before extracting"
+description: >-
+  Read-only pre-extraction check of ZIP / TAR / .tar.gz / single-file gzip
+  (path traversal, escaping links, decompression bombs, disguises,
+  legacy-encoding mojibake). Fails the step when findings reach the gate
+  threshold. 解压前先体检：只读检查压缩包，达到门禁阈值即让步骤失败。
+author: "xiaoyuzhou21"
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  path:
+    description: "Archive file to check (ZIP, TAR, .tar.gz/.tgz, single-file gzip). 要体检的压缩包路径。"
+    required: true
+  policy:
+    description: "Policy preset: default|strict-ci|windows|linux|agent|release. 策略预设。"
+    required: false
+    default: "default"
+  fail-on:
+    description: "Gate threshold info|warn|high|critical (overrides the policy preset). 门禁阈值，覆盖预设。"
+    required: false
+    default: ""
+  max-ratio:
+    description: "Decompression-ratio ceiling (overrides the policy preset). 膨胀比上限，覆盖预设。"
+    required: false
+    default: ""
+  sarif-file:
+    description: "Also write a SARIF 2.1.0 report to this path (e.g. for github/codeql-action/upload-sarif). 另写 SARIF 报告到此路径。"
+    required: false
+    default: ""
+  version:
+    description: "unpackvet release to download, e.g. v0.2.0. Empty = latest release. 要下载的版本，空=最新。"
+    required: false
+    default: ""
+  lang:
+    description: "Report language zh|en. 报告语言。"
+    required: false
+    default: "en"
+
+outputs:
+  verdict:
+    description: "ok | warn | block (block also on exit 2: unchecked — do not extract)."
+    value: ${{ steps.check.outputs.verdict }}
+  exit-code:
+    description: "unpackvet exit code: 0 pass/warn, 1 blocked, 2 unchecked/unsupported."
+    value: ${{ steps.check.outputs.exit-code }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Download unpackvet and vet the archive
+      id: check
+      shell: bash
+      env:
+        UV_PATH: ${{ inputs.path }}
+        UV_POLICY: ${{ inputs.policy }}
+        UV_FAIL_ON: ${{ inputs.fail-on }}
+        UV_MAX_RATIO: ${{ inputs.max-ratio }}
+        UV_SARIF: ${{ inputs.sarif-file }}
+        UV_VERSION: ${{ inputs.version }}
+        UV_LANG: ${{ inputs.lang }}
+      run: |
+        set -uo pipefail
+        case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64)  asset="unpackvet-linux-x86_64" ;;
+          Linux-aarch64|Linux-arm64) asset="unpackvet-linux-arm64" ;;
+          Darwin-arm64)  asset="unpackvet-macos-arm64" ;;
+          Darwin-x86_64) asset="unpackvet-macos-x86_64" ;;
+          MINGW*|MSYS*|CYGWIN*) asset="unpackvet-windows-x86_64.exe" ;;
+          *) echo "::error::unsupported runner platform: $(uname -s)-$(uname -m)"; exit 2 ;;
+        esac
+        if [ -n "$UV_VERSION" ]; then
+          base="https://github.com/xiaoyuzhou21/unpackvet/releases/download/$UV_VERSION"
+        else
+          base="https://github.com/xiaoyuzhou21/unpackvet/releases/latest/download"
+        fi
+        tmp="$(mktemp -d)"
+        curl -fsSL "$base/$asset" -o "$tmp/$asset"
+        curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+        # Verify the downloaded binary against the release checksums.
+        (cd "$tmp" && grep " $asset\$" SHA256SUMS.txt > asset.sha256 \
+          && { sha256sum -c asset.sha256 2>/dev/null || shasum -a 256 -c asset.sha256; })
+        bin="$tmp/$asset"
+        chmod +x "$bin" || true
+        "$bin" --version
+        args=(check "$UV_PATH" --policy "$UV_POLICY" --lang "$UV_LANG")
+        [ -n "$UV_FAIL_ON" ] && args+=(--fail-on "$UV_FAIL_ON")
+        [ -n "$UV_MAX_RATIO" ] && args+=(--max-ratio "$UV_MAX_RATIO")
+        set +e
+        "$bin" "${args[@]}" --json > "$tmp/report.json"
+        code=$?
+        set -e
+        cat "$tmp/report.json"
+        verdict="$(sed -n 's/.*"verdict":"\([a-z]*\)".*/\1/p' "$tmp/report.json" | head -1)"
+        echo "verdict=${verdict:-block}" >> "$GITHUB_OUTPUT"
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        if [ -n "$UV_SARIF" ]; then
+          # Same gate, SARIF shape. Exit code already captured above.
+          "$bin" "${args[@]}" --sarif > "$UV_SARIF" || true
+        fi
+        if [ "$code" -ne 0 ]; then
+          echo "::error::unpackvet gate failed (exit $code, verdict ${verdict:-unknown}) for $UV_PATH — do not extract. See report above."
+        fi
+        exit "$code"

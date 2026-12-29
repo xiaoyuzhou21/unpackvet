@@ -55,7 +55,7 @@ and do not extract first and check later.
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.8",
+  "version": "0.2.0",
   "file": "downloads.zip",
   "format": "zip",
   "entries": 128,
@@ -67,6 +67,7 @@ and do not extract first and check later.
                "crc": "not_checked", "nested_archives": "not_checked",
                "sizes": "declared_only"},
   "fail_on": "high",
+  "policy": "default",
   "findings": [
     {
       "severity": "critical",
@@ -112,6 +113,14 @@ and do not extract first and check later.
 - `--fail-on info|warn|high|critical` (default `high`) moves the
   block threshold. Only change it when the user asks; never loosen
   it to make a blocked archive pass.
+- `--policy default|strict-ci|windows|linux|agent|release` bundles
+  threshold, ratio ceiling and per-code severity adjustments
+  (`agent` fails on warn and escalates nested/unknown-inner/
+  encoding/executable warnings to high — the natural preset when
+  you are the one about to extract). Explicit `--fail-on`/
+  `--max-ratio` override the preset; the report echoes `policy`.
+- `--sarif` emits SARIF 2.1.0 instead of JSON (same exit codes),
+  for code-scanning consumers.
 
 ## Finding codes
 
@@ -142,7 +151,7 @@ and do not extract first and check later.
 ## MCP mode
 
 MCP hosts can run `unpackvet mcp` (stdio) and call the read-only
-`check_archive {path, max_ratio?, fail_on?}` tool instead of shelling out.
+`check_archive {path, max_ratio?, fail_on?, policy?}` tool instead of shelling out.
 It returns the same JSON report: `verdict: "block"` is a normal
 result (not a tool error) and means stop; `isError: true` means
 unchecked (unsupported/corrupt/unreadable) and also means stop.

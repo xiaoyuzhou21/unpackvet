@@ -32,7 +32,7 @@ use std::io::{BufRead, Write};
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 
 use crate::json::{parse, Value};
-use crate::{check_path, error_report_json, pick, report_json, Lang, DEFAULT_MAX_RATIO};
+use crate::{check_path, error_report_json, pick, report_json, Lang, Policy};
 
 const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MODERN_VERSION: &str = "2026-07-28";
@@ -167,6 +167,31 @@ fn tools_list(lang: Lang) -> Value {
                                         lang,
                                         "可选。达到该级别即 verdict=block（与 CLI --fail-on 相同）。默认 high。",
                                         "Optional. Findings at or above this severity make the verdict block (same as CLI --fail-on). Default high.",
+                                    )),
+                                ),
+                            ]),
+                        ),
+                        (
+                            "policy",
+                            obj(vec![
+                                ("type", s("string")),
+                                (
+                                    "enum",
+                                    Value::Arr(vec![
+                                        s("default"),
+                                        s("strict-ci"),
+                                        s("windows"),
+                                        s("linux"),
+                                        s("agent"),
+                                        s("release"),
+                                    ]),
+                                ),
+                                (
+                                    "description",
+                                    s(pick(
+                                        lang,
+                                        "可选。策略预设（与 CLI --policy 相同）：打包门禁阈值/膨胀比/个别发现级别。显式 fail_on/max_ratio 优先。默认 default。",
+                                        "Optional. Policy preset (same as CLI --policy): bundles gate threshold, ratio ceiling and per-code severity adjustments. Explicit fail_on/max_ratio win. Default: default.",
                                     )),
                                 ),
                             ]),
@@ -394,6 +419,23 @@ fn tools_list(lang: Lang) -> Value {
                                 ),
                             ]),
                         ),
+                        (
+                            "policy",
+                            obj(vec![
+                                ("type", s("string")),
+                                (
+                                    "enum",
+                                    Value::Arr(vec![
+                                        s("default"),
+                                        s("strict-ci"),
+                                        s("windows"),
+                                        s("linux"),
+                                        s("agent"),
+                                        s("release"),
+                                    ]),
+                                ),
+                            ]),
+                        ),
                         // Present only on the isError (CLI exit 2) payload.
                         ("error", obj(vec![("type", s("string"))])),
                     ]),
@@ -412,6 +454,7 @@ fn tools_list(lang: Lang) -> Value {
                         s("status"),
                         s("coverage"),
                         s("fail_on"),
+                        s("policy"),
                         s("findings"),
                     ]),
                 ),
@@ -456,13 +499,13 @@ fn call_tool(params: &Value, lang: Lang) -> Value {
         );
     };
     for (key, _) in pairs {
-        if key != "path" && key != "max_ratio" && key != "fail_on" {
+        if key != "path" && key != "max_ratio" && key != "fail_on" && key != "policy" {
             return text_content(
                 if lang.is_zh() {
-                    format!("check_archive 不认识参数「{key}」（只有 path、max_ratio 与 fail_on）")
+                    format!("check_archive 不认识参数「{key}」（只有 path、max_ratio、fail_on 与 policy）")
                 } else {
                     format!(
-                        "check_archive does not accept argument \"{key}\" (only path, max_ratio and fail_on)"
+                        "check_archive does not accept argument \"{key}\" (only path, max_ratio, fail_on and policy)"
                     )
                 },
                 true,
@@ -486,8 +529,25 @@ fn call_tool(params: &Value, lang: Lang) -> Value {
             true,
         );
     }
+    let policy = match args.get("policy") {
+        None => Policy::Default,
+        Some(v) => match v.as_str().and_then(Policy::parse) {
+            Some(p) => p,
+            None => {
+                return text_content(
+                    pick(
+                        lang,
+                        "policy 只接受 default|strict-ci|windows|linux|agent|release",
+                        "policy expects default|strict-ci|windows|linux|agent|release",
+                    )
+                    .into(),
+                    true,
+                )
+            }
+        },
+    };
     let max_ratio = match args.get("max_ratio") {
-        None => DEFAULT_MAX_RATIO,
+        None => policy.max_ratio(),
         Some(v) => match v.as_f64() {
             Some(n) if n > 0.0 && n.is_finite() => n,
             _ => {
@@ -505,9 +565,9 @@ fn call_tool(params: &Value, lang: Lang) -> Value {
     };
 
     let fail_on = match args.get("fail_on") {
-        None => crate::Severity::High,
+        None => None,
         Some(v) => match v.as_str().and_then(crate::Severity::parse) {
-            Some(sev) => sev,
+            Some(sev) => Some(sev),
             None => {
                 return text_content(
                     pick(
@@ -526,13 +586,13 @@ fn call_tool(params: &Value, lang: Lang) -> Value {
         // CLI exit 0/1: normal result (block included). Exit 2
         // (unsupported format report): isError, report still attached.
         Ok(mut report) => {
-            report.fail_on = fail_on;
+            report.apply_policy(policy, fail_on);
             let is_error = report.exit_code() == 2;
             report_content(&report_json(&report), is_error)
         }
         // CLI exit 2 parse/IO failure: same JSON shape the CLI --json
         // emits (verdict block + error field), flagged isError.
-        Err(msg) => report_content(&error_report_json(path, &msg), true),
+        Err(msg) => report_content(&error_report_json(path, &msg, policy), true),
     }
 }
 

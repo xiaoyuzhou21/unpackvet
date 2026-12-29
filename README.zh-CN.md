@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![xiaoyuzhou21/unpackvet MCP server](https://glama.ai/mcp/servers/xiaoyuzhou21/unpackvet/badges/score.svg)](https://glama.ai/mcp/servers/xiaoyuzhou21/unpackvet)
 
-**约 680 KiB · 只读 · ZIP + TAR + `.tar.gz`/`.tgz` + 单文件 gzip · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**约 699 KiB · 只读 · ZIP + TAR + `.tar.gz`/`.tgz` + 单文件 gzip · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
 `unpackvet` 是一个小巧、只读的解压前检查工具，面向 ZIP、TAR
 （未压缩与 `.tar.gz`/`.tgz`）和单文件 gzip。`.tar.gz` 只在内存里
@@ -28,7 +28,7 @@ CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入�
 
 把 ZIP / TAR / tar.gz 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码文件名乱码。只读、永不解压落盘、不改原文件。
 
-**[⬇️ 下载桌面 App（v0.1.8，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.1.8)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
+**[⬇️ 下载桌面 App（v0.2.0，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.2.0)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
 
 ## 安装（一键 / 让 AI 装 / 手动）
 
@@ -71,7 +71,11 @@ unpackvet 只替代压缩包工作流中的一个切片：**解压前检查**。
 
 ## 状态
 
-v0.1.8——`.tar.gz`/`.tgz` 全量体检（内存流式解压、不落盘，
+v0.2.0——SARIF 2.1.0 输出（`--sarif`，供 GitHub code scanning）、
+策略预设（`--policy default|strict-ci|windows|linux|agent|release`，
+打包门禁阈值/膨胀比/个别发现级别；MCP `check_archive` 同步 `policy`），
+以及 GitHub Action 入口（`uses: xiaoyuzhou21/unpackvet@v0.2.0`）。
+v0.1.8 落地 `.tar.gz`/`.tgz` 全量体检（内存流式解压、不落盘，
 逐 gzip 成员校验 CRC32/ISIZE/FHCRC，尾部垃圾/拼接第二归档拒绝，
 解压流 4 GiB 安全上限）；单文件 gzip 改为整流校验 + 实测解压大小
 （伪造 ISIZE 现为解析错误、退出码 `2`），仍只体检外层；
@@ -82,7 +86,7 @@ JSON 新增 `status`/`coverage`/`fail_on`，`ENCODING_LEGACY` 另带
 （GBK/Big5/Shift_JIS/EUC-KR）、特殊文件/setuid/链接写穿检查、
 MCP 服务器模式（`unpackvet mcp`，只读工具 `check_archive`，见
 [docs/mcp.md](docs/mcp.md)）、界面双语（`--lang zh|en`，默认跟随
-locale）延续。二进制体积 696,512 字节（约 680 KiB），本机 Linux
+locale）延续。二进制体积 716,008 字节（约 699 KiB），本机 Linux
 x86_64 release 构建实测（2026-12-29）；其他平台会有差异。
 
 ## 安装
@@ -106,15 +110,17 @@ cargo build --release --locked
 ## 用法
 
 ```sh
-unpackvet check <文件> [--json] [--max-ratio N] [--fail-on 级别] [--lang zh|en]
+unpackvet check <文件> [--json|--sarif] [--policy 预设] [--max-ratio N] [--fail-on 级别] [--lang zh|en]
 unpackvet mcp [--lang zh|en]   # MCP 服务器（stdio，只读 check_archive）
 ```
 
 | 选项            | 含义                                                                 |
 | --------------- | -------------------------------------------------------------------- |
 | `--json`        | 输出机器可读的 JSON（单行），而非人类可读报告。                      |
-| `--max-ratio N` | 当条目/整包的未压缩:压缩比例超过 `N` 时报告。默认 100；仅当条目（或整包）未压缩大小至少 10 MiB 时才报，避免小文件误报。 |
-| `--fail-on 级别` | 发现达到该级别即未通过（`verdict` 为 `block`、退出码 `1`）：`info\|warn\|high\|critical`，默认 `high`。 |
+| `--sarif`       | 输出 SARIF 2.1.0（规则=finding code，级别 error/warning/note），供 GitHub code scanning 等消费。`--format human\|json\|sarif` 等价。退出码不变；解析错误输出失败 invocation 的 SARIF，绝不伪装通过。 |
+| `--policy 预设` | 策略预设 `default\|strict-ci\|windows\|linux\|agent\|release`：打包门禁阈值、膨胀比上限与个别发现级别调整（见下表）。显式 `--fail-on`/`--max-ratio` 覆盖预设。报告回显 `policy`。 |
+| `--max-ratio N` | 当条目/整包的未压缩:压缩比例超过 `N` 时报告。默认随预设（default 为 100）；仅当条目（或整包）未压缩大小至少 10 MiB 时才报，避免小文件误报。 |
+| `--fail-on 级别` | 发现达到该级别即未通过（`verdict` 为 `block`、退出码 `1`）：`info\|warn\|high\|critical`，默认随预设（default 为 `high`）。 |
 | `--lang zh\|en` | 界面语言（help/体检报告/错误）。显式 `--lang` 优先（任意位置）；未指定跟随 locale（`LC_ALL` > `LC_MESSAGES` > `LANG`，首个非空值含 `zh` 为中文，否则英文）。JSON 字段名始终英文，值随语言。 |
 
 ### 退出码
@@ -124,6 +130,30 @@ unpackvet mcp [--lang zh|en]   # MCP 服务器（stdio，只读 check_archive）
 | `0`    | 通过或只有警告：无达到 `--fail-on`（默认 `high`）的发现。           |
 | `1`    | 未通过（拦截）：至少一项发现达到 `--fail-on`（默认 `high`/`critical`）。不要解压。 |
 | `2`    | 用法或解析错误：参数错误、文件不可读、格式不支持或压缩包损坏。什么都没验证过——应视为「未知」，而非「安全」。 |
+
+### 策略预设
+
+| 预设 | `--fail-on` | `--max-ratio` | 级别调整 |
+| --- | --- | --- | --- |
+| `default` | `high` | 100 | 无 |
+| `strict-ci` | `warn` | 50 | 无（任何警告即拦截） |
+| `windows` | `high` | 100 | `WINDOWS_RESERVED`/`LONG_PATH`/`CASE_COLLISION` 警告→高 |
+| `linux` | `high` | 100 | `SYMLINK`/`HARDLINK` 警告→高；`WINDOWS_RESERVED`/`LONG_PATH` 警告→提示 |
+| `agent` | `warn` | 50 | `NESTED_ARCHIVE`/`GZIP_INNER_UNKNOWN`/`ENCODING_LEGACY`/`EXECUTABLE`/`ENCRYPTED` 警告→高 |
+| `release` | `warn` | 20 | `DUPLICATE_ENTRY`/`CASE_COLLISION`/`ENCODING_LEGACY`/`NESTED_ARCHIVE`/`GZIP_INNER_UNKNOWN` 警告→高 |
+
+### GitHub Action
+
+```yaml
+- uses: xiaoyuzhou21/unpackvet@v0.2.0
+  with:
+    path: dist/release.tar.gz
+    policy: strict-ci
+    sarif-file: unpackvet.sarif   # 可选，如供 upload-sarif
+```
+
+Action 按 runner 平台下载 Release 二进制、用 `SHA256SUMS.txt` 校验、
+跑门禁、输出 `verdict`/`exit-code`，退出码 1/2 时让步骤失败。
 
 ### 示例（人类可读输出，真实捕获）
 
@@ -165,7 +195,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.1.8",
+  "version": "0.2.0",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,

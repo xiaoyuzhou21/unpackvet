@@ -170,3 +170,26 @@ fn mcp_rejects_extra_args() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("mcp takes no further arguments"));
 }
+
+#[test]
+fn check_archive_policy_argument() {
+    let out = mcp(&[
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.into(),
+        call(
+            2,
+            &format!(r#"{{"path":"{}","policy":"agent"}}"#, example("normal.zip")),
+        ),
+        call(
+            3,
+            &format!(r#"{{"path":"{}","policy":"bogus"}}"#, example("normal.zip")),
+        ),
+    ]);
+    assert!(out[0].contains("\"policy\""), "{}", out[0]);
+    assert!(out[0].contains("strict-ci"), "{}", out[0]);
+    assert!(
+        out[1].contains("\\\"policy\\\":\\\"agent\\\""),
+        "{}",
+        out[1]
+    );
+    assert!(out[2].contains("\"isError\":true"), "{}", out[2]);
+}

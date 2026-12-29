@@ -49,9 +49,10 @@ unpackvet mcp --lang en  # English descriptions
 | --- | --- | --- |
 | `path` | string，必填 | 要体检的压缩包路径（ZIP、TAR、`.tar.gz`/`.tgz` 或单文件 gzip；RAR/7z、bzip2/xz/zstd 压缩 TAR 不支持，见下） |
 | `max_ratio` | number，可选 | 未压缩:压缩比例超过此值报 `BOMB_RATIO`，默认 100，与 CLI 相同 |
-| `fail_on` | string，可选 | `info`/`warn`/`high`/`critical`；达到该级别即 `verdict` 为 `block`，默认 `high`，与 CLI `--fail-on` 相同 |
+| `fail_on` | string，可选 | `info`/`warn`/`high`/`critical`；达到该级别即 `verdict` 为 `block`，默认随 `policy` 预设（default 为 `high`），与 CLI `--fail-on` 相同 |
+| `policy` | string，可选 | `default`/`strict-ci`/`windows`/`linux`/`agent`/`release` 策略预设，与 CLI `--policy` 相同；显式 `fail_on`/`max_ratio` 优先 |
 
-未知参数、缺 `path`、`max_ratio` 非正数、`fail_on` 不在枚举内
+未知参数、缺 `path`、`max_ratio` 非正数、`fail_on`/`policy` 不在枚举内
 都会以 `isError: true` 返回，不会悄悄忽略。
 
 输出即 CLI JSON 报告：`tool`、`version`、`file`、`format`
@@ -61,7 +62,7 @@ unpackvet mcp --lang en  # English descriptions
 （`no_structural_findings`/`structural_findings_present`/
 `not_checked`）、`coverage`
 （`structure`/`contents`/`crc`/`nested_archives`/`sizes`，实际
-查了什么）、`fail_on`、`findings[]`（`severity`/`code`/`entry`/
+查了什么）、`fail_on`、`policy`、`findings[]`（`severity`/`code`/`entry`/
 `message`/`suggestion`，可选 `preview`，`ENCODING_LEGACY` 另带
 `encoding`）。工具的 `outputSchema`
 在 `tools/list` 里声明了同一结构。finding code 的完整表见
@@ -128,10 +129,11 @@ Input:
 | --- | --- | --- |
 | `path` | string, required | Archive to check (ZIP, TAR, `.tar.gz`/`.tgz`, or single-file gzip; RAR/7z and bzip2/xz/zstd-compressed TAR unsupported) |
 | `max_ratio` | number, optional | Flag `BOMB_RATIO` above this uncompressed:compressed ratio; default 100, as in the CLI |
-| `fail_on` | string, optional | `info`/`warn`/`high`/`critical`; findings at or above it make `verdict` `block`; default `high`, as CLI `--fail-on` |
+| `fail_on` | string, optional | `info`/`warn`/`high`/`critical`; findings at or above it make `verdict` `block`; default follows the `policy` preset (`high` for default), as CLI `--fail-on` |
+| `policy` | string, optional | `default`/`strict-ci`/`windows`/`linux`/`agent`/`release` preset, as CLI `--policy`; explicit `fail_on`/`max_ratio` win |
 
 Unknown arguments, a missing `path`, a non-positive `max_ratio`,
-or a `fail_on` outside the enum return `isError: true` — never
+or a `fail_on`/`policy` outside the enum return `isError: true` — never
 silently ignored.
 
 The output is the CLI JSON report: `tool`, `version`, `file`,
@@ -140,7 +142,7 @@ The output is the CLI JSON report: `tool`, `version`, `file`,
 (`ok`/`warn`/`block`), `status` (`no_structural_findings`/
 `structural_findings_present`/`not_checked`), `coverage`
 (`structure`/`contents`/`crc`/`nested_archives`/`sizes` — what was
-actually checked), `fail_on`, and `findings[]`
+actually checked), `fail_on`, `policy`, and `findings[]`
 (`severity`/`code`/`entry`/`message`/`suggestion`, optional
 `preview`, plus `encoding` for `ENCODING_LEGACY`). The tool's
 `outputSchema` in `tools/list` declares the
