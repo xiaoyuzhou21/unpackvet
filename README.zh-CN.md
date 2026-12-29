@@ -9,12 +9,15 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![xiaoyuzhou21/unpackvet MCP server](https://glama.ai/mcp/servers/xiaoyuzhou21/unpackvet/badges/score.svg)](https://glama.ai/mcp/servers/xiaoyuzhou21/unpackvet)
 
-**小巧单二进制 · 只读体检 + 受控解压 · ZIP + TAR + `.tar.gz`/`.tgz` + 单文件 gzip · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**小巧单二进制 · 只读体检 + 受控解压 · ZIP + TAR + `.tar.gz`/`.tgz` + `.tar.bz2`/`.tbz2` + 单文件 gzip/bzip2 · 可选 ClamAV/YARA 内容扫描联动 · JSON + 退出码供 agent/CI 做门禁。** 安装：下载 [Release 二进制](https://github.com/xiaoyuzhou21/unpackvet/releases)（Linux/macOS/Windows），或 `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
 `unpackvet` 是一个小巧的解压前检查 + 受控解压工具，面向 ZIP、TAR
-（未压缩与 `.tar.gz`/`.tgz`）和单文件 gzip。`check`（默认）只读：
-`.tar.gz` 只在内存里流式解压体检（不落盘、不写文件），条目按 TAR
-全量检查，嵌套包递归体检。它检查条目名、链接、大小与结构——提前报出
+（未压缩、`.tar.gz`/`.tgz`、`.tar.bz2`/`.tbz2`）和单文件
+gzip/bzip2。`check`（默认）只读：`.tar.gz`/`.tar.bz2` 只在内存里
+流式解压体检（不落盘、默认不写文件），条目按 TAR 全量检查，嵌套包
+递归体检。可选地（`--content-scan clamav|yara|both`）把条目内容交给
+你已安装的外部 ClamAV/YARA 扫描器、结果并入同一份报告与门禁——
+unpackvet 本身仍不是杀毒软件（见下）。它检查条目名、链接、大小与结构——提前报出
 那些通常在解压之后才爆雷的问题：路径穿越（Zip-Slip）、
 指向包外的符号链接/硬链接、链接目录写穿、设备/FIFO 特殊文件、
 setuid/setgid、解压炸弹比例、嵌套压缩包、双扩展名伪装、
@@ -32,9 +35,9 @@ CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入�
 
 ## 桌面 App（不用命令行，直接安装）
 
-把 ZIP / TAR / tar.gz 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码文件名乱码。App 只读、永不解压落盘、不改原文件（受控解压仅 CLI：`unpackvet extract --policy strict`）。
+把 ZIP / TAR / tar.gz / tar.bz2 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码文件名乱码。App 只读、永不解压落盘、不改原文件（受控解压仅 CLI：`unpackvet extract --policy strict`）。
 
-**[⬇️ 下载桌面 App（v0.4.1，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.4.1)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
+**[⬇️ 下载桌面 App（v0.5.0，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.0)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
 
 ## 安装（一键 / 让 AI 装 / 手动）
 
@@ -62,23 +65,42 @@ unpackvet 覆盖压缩包工作流的两个切片：**解压前检查**（`check
 默认、只读）与**受控解压**（`extract`，显式 opt-in）。说清楚：
 
 - ✅ **`check` 永不解压。** 检查命令（与 MCP 服务器）永远不把内容
-  解压落盘、不写入、不修改压缩包（`.tar.gz`/gzip 只在内存里流式
-  解压过一遍做体检）。解压只通过显式的 `extract` 命令、在下述
-  硬规则下发生，绝不是体检的副作用。
-- ❌ **不是杀毒软件。** 它不扫描文件内容查恶意软件，也不声称某个包
-  「安全」——只报告其结构是否触发了下述检查。**ok ≠ 安全。**
-- ❌ **只支持 ZIP、TAR（未压缩与 `.tar.gz`/`.tgz`）和单文件 gzip**
-  （check 与 extract 均可）。`.tar.gz`/`.tgz` 在内存里流式解压
-  体检（不落盘），逐 gzip 成员校验 CRC32/ISIZE/FHCRC，条目按
-  TAR 全量检查；尾部垃圾或拼接的第二归档会被拒绝（退出码 `2`）。
-  bzip2/xz/zstd 压缩的 TAR、RAR、7z 都**不支持**，会以
-  `UNSUPPORTED_FORMAT` 明确报告、退出码 `2`，绝不悄悄放行。
-  单文件 gzip 整流校验（CRC/ISIZE、实测解压大小）后体检外层；
-  内层若是压缩包则递归体检，否则内层内容不检查。
+  解压落盘、不修改压缩包（`.tar.gz`/`.tar.bz2` 只在内存里流式
+  解压过一遍做体检），默认不写任何文件。唯一明说的例外：加
+  `--content-scan` 时条目内容会写进私有临时目录（0700、生成名）
+  交给外部扫描器、扫完删除。解压只通过显式的 `extract` 命令、
+  在下述硬规则下发生，绝不是体检的副作用。
+- ❌ **不是杀毒软件。** 默认不扫描文件内容查恶意软件，也不声称
+  某个包「安全」——只报告其结构是否触发了下述检查。
+  `--content-scan clamav|yara|both` 是把内容扫描交给外部扫描器：
+  结论来自那个工具；扫描器缺失报 `CONTENT_SCAN_UNAVAILABLE`
+  （退出码 `2`，绝不假装干净），没扫到的条目报
+  `CONTENT_NOT_SCANNED` 并阻断。**ok ≠ 安全**，扫没扫都一样。
+- ❌ **只支持 ZIP、TAR（未压缩、`.tar.gz`/`.tgz`、
+  `.tar.bz2`/`.tbz2`）和单文件 gzip/bzip2**（check 与 extract
+  均可）。压缩 TAR 在内存里流式解压体检（不落盘），校验流 CRC
+  （gzip 逐成员 CRC32/ISIZE/FHCRC；bzip2 块 CRC+组合 CRC，手写
+  零依赖解压器），条目按 TAR 全量检查；尾部垃圾或拼接的第二
+  归档会被拒绝（退出码 `2`），拼接的 gzip/bzip2 多流按序解，
+  旧式随机化 bzip2 块明确拒绝。xz/zstd 压缩的 TAR、RAR、7z 都
+  **不支持**，会以 `UNSUPPORTED_FORMAT` 明确报告、退出码 `2`，
+  绝不悄悄放行。单文件 gzip/bzip2 整流校验（CRC、实测解压
+  大小）后体检外层；内层若是压缩包则递归体检，否则内层内容
+  不检查。
 - ❌ **与 WinRAR、7-Zip 无任何关联**，也与其他解压软件无关联。
 
 ## 状态
 
+v0.5.0——**bzip2 支持**（`.tar.bz2`/`.tbz2` 与单文件 `.bz2`，
+check + extract + 嵌套递归全通；手写零依赖解压器，块 CRC+组合
+CRC 全校验，拼接多流按序解、尾部垃圾拒绝）与**可选外部内容
+扫描**（check/extract 均支持 `--content-scan clamav|yara|both`：
+私有临时目录、扫完删除；扫描器/规则缺失报
+`CONTENT_SCAN_UNAVAILABLE` 退出码 2，没扫到的条目报
+`CONTENT_NOT_SCANNED` 阻断，命中报 `MALWARE_DETECTED`/
+`YARA_MATCH`；JSON 新增 `content_scan` 账目，
+`coverage.contents` 为 `scanned_external`/`partial`；unpackvet
+本身仍不是杀毒软件）。
 v0.4.1——**不可见字符文件名阻断**（新增 high 级 `INVISIBLE_CHARS`：
 零宽空格/BOM/软连字符/标签字符藏进文件名；ZWNJ/ZWJ 连接与方向标记
 不误报；`extract` 硬拒绝），**Windows 保留名补全**（`CONIN$`/
@@ -126,8 +148,8 @@ cargo build --release --locked
 ## 用法
 
 ```sh
-unpackvet check <文件> [--json|--sarif] [--policy 预设] [--max-ratio N] [--fail-on 级别] [--no-nested] [--nested-depth N] [--lang zh|en]
-unpackvet extract <文件> --to <目录> [--policy strict] [--overwrite] [--json] [--max-files N] [--max-total-size 大小] [--max-file-size 大小] [--max-depth N] [--no-nested] [--lang zh|en]
+unpackvet check <文件> [--json|--sarif] [--policy 预设] [--verify-data] [--content-scan clamav|yara|both] [--max-ratio N] [--fail-on 级别] [--no-nested] [--nested-depth N] [--lang zh|en]
+unpackvet extract <文件> --to <目录> [--policy strict] [--overwrite] [--json] [--content-scan clamav|yara|both] [--max-files N] [--max-total-size 大小] [--max-file-size 大小] [--max-depth N] [--no-nested] [--lang zh|en]
 unpackvet mcp [--lang zh|en]   # MCP 服务器（stdio，只读 check_archive）
 ```
 
@@ -140,6 +162,10 @@ unpackvet mcp [--lang zh|en]   # MCP 服务器（stdio，只读 check_archive）
 | `--fail-on 级别` | 发现达到该级别即未通过（`verdict` 为 `block`、退出码 `1`）：`info\|warn\|high\|critical`，默认随预设（default 为 `high`）。 |
 | `--no-nested` | 关闭嵌套包递归体检（内层报未查 `NESTED_ARCHIVE` 警告，`coverage.nested_archives: "not_checked"`）。 |
 | `--nested-depth N` | 嵌套递归深度上限 0–10（默认 3）。单包上限 64 MiB、总量预算 256 MiB、最多 128 个嵌套包；超限内层报 `NESTED_LIMIT` 警告，coverage 变 `partial`。 |
+| `--content-scan clamav\|yara\|both` | 可选外部内容扫描（默认关；check + extract 均可）。条目内容（嵌套内层单独）写进私有临时目录（0700、生成名、扫完删除）交给外部 `clamscan`/`yara`；结果并入发现、JSON `content_scan` 账目与 `coverage.contents`（全部条目都扫到才 `scanned_external`，否则 `partial`）。扫描器/规则缺失：`CONTENT_SCAN_UNAVAILABLE`、退出码 `2`。加密/超限（单条目 256 MiB、总量 512 MiB）/内层未单独扫描：`CONTENT_NOT_SCANNED`（high）。命中：`MALWARE_DETECTED`（critical）/`YARA_MATCH`（high）。extract 扫描未完成或有命中一律拒绝。MCP 永不扫描。 |
+| `--yara-rules 文件` | YARA 规则文件（`--content-scan yara\|both` 必填）。 |
+| `--clamscan-path 路径` / `--yara-path 路径` | 扫描器程序位置（不在 PATH 时用；默认 `clamscan` / `yara`）。 |
+| `--scan-timeout 秒` | 单个扫描器超时（默认 300）；超时报 `CONTENT_SCAN_ERROR`，绝不算干净。 |
 | `--lang zh\|en` | 界面语言（help/体检报告/错误）。显式 `--lang` 优先（任意位置）；未指定跟随 locale（`LC_ALL` > `LC_MESSAGES` > `LANG`，首个非空值含 `zh` 为中文，否则英文）。JSON 字段名始终英文，值随语言。 |
 
 ### 退出码
@@ -159,8 +185,8 @@ unpackvet mcp [--lang zh|en]   # MCP 服务器（stdio，只读 check_archive）
 | `strict-ci` | `warn` | 50 | 无（任何警告即拦截） |
 | `windows` | `high` | 100 | `WINDOWS_RESERVED`/`LONG_PATH`/`CASE_COLLISION` 警告→高 |
 | `linux` | `high` | 100 | `SYMLINK`/`HARDLINK` 警告→高；`WINDOWS_RESERVED`/`LONG_PATH` 警告→提示；`CASE_COLLISION`→提示 |
-| `agent` | `warn` | 50 | `NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN`/`ENCODING_LEGACY`/`EXECUTABLE`/`ENCRYPTED` 警告→高（递归查过且干净的嵌套包是 `info`，不拦截） |
-| `release` | `warn` | 20 | `DUPLICATE_ENTRY`/`CASE_COLLISION`/`ENCODING_LEGACY`/`NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN` 警告→高 |
+| `agent` | `warn` | 50 | `NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN`/`BZIP2_INNER_UNKNOWN`/`ENCODING_LEGACY`/`EXECUTABLE`/`ENCRYPTED` 警告→高（递归查过且干净的嵌套包是 `info`，不拦截） |
+| `release` | `warn` | 20 | `DUPLICATE_ENTRY`/`CASE_COLLISION`/`ENCODING_LEGACY`/`NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN`/`BZIP2_INNER_UNKNOWN` 警告→高 |
 
 ### 受控安全解压（`extract`）
 
@@ -199,8 +225,8 @@ unpackvet extract release.tar.gz --to ./out --policy strict --json
 
 - **校验后落位。** ZIP 只支持 stored/deflate，本地头必须与中央
   目录一致（名字/方法/CRC/大小），数据区重叠拒绝，逐条校验
-  CRC32 与实际大小；TAR/tar.gz 流式解压时逐条与体检清单对账；
-  gzip 校验 CRC/ISIZE。每个文件先写目标目录里的临时文件，
+  CRC32 与实际大小；TAR/tar.gz/tar.bz2 流式解压时逐条与体检
+  清单对账；gzip 校验 CRC/ISIZE、bzip2 校验块 CRC+组合 CRC。每个文件先写目标目录里的临时文件，
   校验通过才落位（不覆盖时硬链接落位，已有文件绝不被静默
   替换）。权限只保留 rwx 位（setuid/setgid 永不应用；
   `strict`/`agent` 还剥可执行位）；不恢复时间戳与属主。
@@ -208,13 +234,15 @@ unpackvet extract release.tar.gz --to ./out --policy strict --json
   目录。`--overwrite` 已替换的原文件无法恢复，报告会点名。
 - `--json` 报告 `status`（`extracted`/`refused`/`failed`）、
   `archive_sha256`、逐文件 `entries[]`（含 SHA-256）、
-  `findings`、`refusals` 与清理说明。extract **不是杀毒软件**：
-  不扫描内容查恶意软件（ClamAV/YARA 联动是后续工作，当前没有）。
+  `findings`、`refusals`、`content_scan` 账目与清理说明。
+  extract **不是杀毒软件**：不加 `--content-scan clamav|yara|both`
+  就不扫描内容；加了则扫描未完成或有命中都在写任何文件之前
+  拒绝解压（扫描结论来自外部工具）。
 
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.4.1
+- uses: xiaoyuzhou21/unpackvet@v0.5.0
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -255,7 +283,7 @@ $ unpackvet check examples/evil.zip
    文件: inner.zip
    修复建议: 内层问题按其自身级别处理；解压内层时仍建议用 unpackvet extract
 
-（check 只读检查结构与嵌套包，tar.gz/gzip 只在内存里流式过一遍、不解压落盘、没写任何文件；文件内容不查恶意软件，ok 不等于安全。受控解压用 unpackvet extract。）
+（check 只读检查结构与嵌套包，tar.gz/tar.bz2 只在内存里流式过一遍、不解压落盘、没写任何文件；文件内容不查恶意软件，ok 不等于安全。受控解压用 unpackvet extract。）
 $ echo $?
 1
 ```
@@ -269,7 +297,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -283,6 +311,10 @@ unpackvet check examples/evil.zip --json
   "fail_on": "high",
   "policy": "default",
   "nested": {"checked": 1, "unchecked": 0},
+  "verify_data": null,
+  "content_scan": {"requested": false, "status": "not_requested",
+                   "scanners": [], "entries_scanned": 0,
+                   "entries_not_scanned": 0, "matches": 0, "note": ""},
   "findings": [
     {"severity": "critical", "code": "PATH_TRAVERSAL", "entry": "../../evil.txt",
      "message": "文件名里带 ../，解压时可能写到你选的文件夹外面去（Zip-Slip）",
@@ -303,30 +335,39 @@ unpackvet check examples/evil.zip --json
 字段说明：
 
 - `format`：`"zip"`、`"tar"`、`"tar.gz"`（`.tar.gz`/`.tgz`）、
-  `"gzip"`（单文件 gzip）、`"unsupported"`（认得出但不支持的格式，
-  退出码 `2`）或 `"unknown"`（用法/解析错误，退出码 `2`，另带
-  `error` 字段）。
+  `"tar.bz2"`（`.tar.bz2`/`.tbz2`）、`"gzip"`/`"bzip2"`（单文件）、
+  `"unsupported"`（认得出但不支持的格式，退出码 `2`）或
+  `"unknown"`（用法/解析错误，退出码 `2`，另带 `error` 字段）。
 - `verdict`：`"block"`（存在达到 `fail_on` 的发现）、`"warn"`
   （无达到 `fail_on` 的发现、但有 `warn` 及以上发现）或 `"ok"`
   （其余情况）。注意不支持格式与解析错误时 `verdict` 也是
   `"block"`、退出码为 `2`——请先按退出码分支。
 - `status`：`"no_structural_findings"`（无结构发现——不等于安全）、
-  `"structural_findings_present"`（有结构发现）或 `"not_checked"`
-  （没查成：不支持格式或用法/解析错误）。
+  `"structural_findings_present"`（有结构发现）、
+  `"content_findings_present"`（只有外部扫描发现）或
+  `"not_checked"`（没查成：不支持格式或用法/解析错误）。
 - `coverage`：实际查了什么，防止把 `ok` 误读成「安全」。
   `structure`/`contents`/`crc`/`nested_archives`/`sizes` 五项，
-  取值如 `checked`、`not_checked`、`outer_only`（单文件 gzip 的
-  结构）、`declared_only`（ZIP/TAR 的大小是声明值）、
-  `measured_stream`（gzip/tar.gz 的大小是实测解压流）、
+  取值如 `checked`、`not_checked`、`outer_only`（单文件
+  gzip/bzip2 的结构）、`declared_only`（ZIP/TAR 的大小是声明值）、
+  `measured_stream`（压缩 TAR 的大小是实测解压流）、
   `partial`/`measured_partial`（膨胀比已证超限或触 4 GiB 上限提前
   停止，此时 `crc` 为 `not_checked`）、
   `not_applicable`（TAR 无 CRC）、`none`（没查成）。
   `nested_archives` 在全部嵌套包都递归查过（或没有嵌套包）时为
   `checked`，部分内层超限/读不了时为 `partial`，`--no-nested`
-  时为 `not_checked`。文件内容恒为 `not_checked`（不查恶意软件）。
+  时为 `not_checked`。`contents` 默认 `not_checked`（不查恶意
+  软件），请求外部扫描且全部条目都扫到才 `scanned_external`，
+  有条目没扫到或扫描器出错为 `partial`。
 - `fail_on`：本次门禁阈值（`--fail-on`，默认 `"high"`）。
   `policy`：本次策略预设（默认 `"default"`）。
 - `nested`：`{"checked": N, "unchecked": M}` 嵌套递归计数。
+- `content_scan`：外部扫描账目，恒存在：`requested`、`status`
+  （`not_requested`/`completed`/`partial`/`unavailable`/`error`/
+  `not_scanned`）、`scanners`、`entries_scanned`、
+  `entries_not_scanned`、`matches` 与人类可读 `note`。
+  `completed` 只表示每个条目（嵌套内层单独）都交给了外部
+  扫描器，不保证安全。
 - `findings[].severity`：`"info" | "warn" | "high" | "critical"`
   （递归查过且干净的嵌套包报 `info`；内层发现的 `entry` 带
   「外层!内层」路径）。
@@ -360,8 +401,13 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
 | `ENCRYPTED`                | high   | 条目已加密，解压前无法验证其内容。                                       |
 | `DOUBLE_EXTENSION`         | high   | 文件名伪装真实类型，如 `invoice.pdf.exe`、`photo.jpg.scr`。              |
 | `CASE_COLLISION`           | high   | 两个条目仅大小写不同（`Readme.md` 与 `README.md`），在大小写不敏感的文件系统上会冲突。 |
-| `UNSUPPORTED_FORMAT`       | high，退出码 `2` | bzip2/xz/zstd 压缩 TAR、RAR、7z 等明确报告，不假装检查过。          |
-| `GZIP_INNER_UNKNOWN`       | warn   | 单文件 gzip 内层类型不明：整流已校验、大小已实测，但只体检了外层，内层内容未检查。 |
+| `UNSUPPORTED_FORMAT`       | high，退出码 `2` | xz/zstd 压缩 TAR、RAR、7z 等明确报告，不假装检查过。          |
+| `GZIP_INNER_UNKNOWN` / `BZIP2_INNER_UNKNOWN` | warn | 单文件 gzip/bzip2 内层类型不明：整流已校验、大小已实测，但只体检了外层，内层内容未检查。 |
+| `MALWARE_DETECTED` | critical（`--content-scan`） | 外部 ClamAV 判定条目内容为恶意软件（签名在消息里）。 |
+| `YARA_MATCH` | high（`--content-scan`） | 外部 YARA 规则命中条目内容（规则名在消息里）；命中不自动等于恶意。 |
+| `CONTENT_NOT_SCANNED` | high（`--content-scan`） | 条目/内层内容没扫描到（加密、超扫描上限、嵌套内层未单独扫描、读不出）。未扫描 ≠ 干净，阻断。 |
+| `CONTENT_SCAN_ERROR` | high（`--content-scan`） | 外部扫描器出错或超时，结果不完整，coverage 为 `partial`。 |
+| `CONTENT_SCAN_UNAVAILABLE` | critical，退出码 `2`（`--content-scan`） | 要求的扫描器或 YARA 规则不可用，内容没有扫描，绝不报干净。 |
 | `LONG_PATH`                | warn   | 路径超过 260 字符或单段超过 255，Windows 解压可能失败。                  |
 | `EXECUTABLE`               | warn   | 条目为可执行/脚本类型（`.exe`、`.bat`、`.sh` 等）——值得看一眼，不等于有害。 |
 | `NESTED_ARCHIVE`           | 已递归查为 info，未查为 warn | 条目本身是压缩包。默认递归体检，内层发现以「外层!内层」路径合并；`info` 表示已查（看合并的发现），`warn` 表示读不了/不支持/加密或 `--no-nested`。 |
@@ -380,26 +426,27 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
 
 ## 限制（相信结论前先读）
 
-- **gzip/tar.gz：内存流式解压，只为体检。** 手写 inflate 只在
-  内存里过一遍（不落盘、不写文件），逐 gzip 成员校验
-  CRC32/ISIZE/FHCRC；尾部垃圾或拼接的第二归档（TAR EOF 后有
-  非零数据）拒绝（退出码 `2`）；解压流有 4 GiB 安全上限，超限报
-  `critical` 级 `BOMB_RATIO`。`.tar.gz`/`.tgz` 条目按 TAR 全量
-  检查；命名 `.tar.gz` 或 FNAME 为 `.tar` 但内层不是 tar，报
-  解析错误（退出码 `2`）。单文件 gzip 用实测解压大小（不再拿
-  ISIZE 声明值当大小，伪造 ISIZE 现为解析错误、退出码 `2`）；
-  内层若是压缩包会递归体检，其他内层内容不检查，内层类型不明
-  时报 `GZIP_INNER_UNKNOWN`（warn）。bzip2/xz/zstd 压缩 TAR、
-  RAR、7z 仍不支持（`UNSUPPORTED_FORMAT`，退出码 `2`），
-  作为嵌套包时同样报未查、绝不放行。
+- **gzip/bzip2 压缩 TAR：内存流式解压，只为体检。** 手写
+  inflate/bzip2 解压器只在内存里过一遍（不落盘、默认不写文件），
+  校验流 CRC（gzip 逐成员 CRC32/ISIZE/FHCRC；bzip2 块 CRC+组合
+  CRC）；尾部垃圾或拼接的第二归档（TAR EOF 后有非零数据）拒绝
+  （退出码 `2`），拼接多流按序解，旧式随机化 bzip2 块明确拒绝，
+  解压流有 4 GiB 安全上限、超限报 `critical` 级 `BOMB_RATIO`。
+  `.tar.gz`/`.tar.bz2` 条目按 TAR 全量检查；命名为压缩 TAR 但
+  内层不是 tar，报解析错误（退出码 `2`）。单文件 gzip/bzip2 用
+  实测解压大小；内层若是压缩包会递归体检，其他内层内容不检查，
+  内层类型不明时报 `GZIP_INNER_UNKNOWN`/`BZIP2_INNER_UNKNOWN`
+  （warn）。xz/zstd 压缩 TAR、RAR、7z 仍不支持
+  （`UNSUPPORTED_FORMAT`，退出码 `2`），作为嵌套包时同样报未查、
+  绝不放行。
 - **ZIP 默认体检看中央目录声明值；`--verify-data` 验实际字节。**
   默认 `check` 时顶层 ZIP 条目大小/比例是目录声明值、顶层 CRC 不验
   （`coverage.crc: "not_checked"`，`verify_data: null`）——嵌套包条目
   除外，其内容会被读出并验 CRC 供递归；符号链接目标也会真读数据区
   解析逃逸（读不出报 `SYMLINK_UNVERIFIED` high）。加 `--verify-data`
   进入深度模式：逐条核对本地头/中央目录一致性、实际解压大小与
-  CRC32（stored/deflate 流式解压、不落盘、不存内容），TAR/tar.gz/gzip
-  记录真实读取/解压字节；报告 `coverage`（`crc: "checked"/"partial"`、
+  CRC32（stored/deflate 流式解压、不落盘、不存内容），TAR/压缩
+  TAR/单文件流记录真实读取/解压字节；报告 `coverage`（`crc: "checked"/"partial"`、
   `sizes: "measured"/"measured_partial"`）与 `verify_data`
   （已验/未验条目数、实际读取与解压字节）明示验了什么。加密条目与
   不支持的压缩方法在深度模式下记为未验（high），不假装验过。
@@ -407,11 +454,14 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
   本地头/中央目录不一致就拒绝，精心构造的包也解不出与声明
   不同的字节（限额内）。ZIP/TAR 内嵌套包靠条目名扩展名 + 内容
   魔数确认来识别；伪装成非压缩包名字的内层包不会被递归
-  （单文件 gzip 的内层按魔数嗅探）。
-- **ok ≠ 安全，解出 ≠ 安全。** 没有结构发现，不代表文件内容、
-  恶意软件或发送方意图没问题。`extract` 只保证结构与限额安全，
-  不扫描内容（暂无 ClamAV/YARA），不恢复时间戳/属主，ZIP 只支持
-  stored/deflate、不支持加密条目。
+  （单文件 gzip/bzip2 的内层按魔数嗅探）。
+- **ok ≠ 安全，解出 ≠ 安全，扫过 ≠ 安全。** 没有结构发现，不代表
+  文件内容、恶意软件或发送方意图没问题。`extract` 只保证结构与
+  限额安全；内容扫描只通过显式 `--content-scan` 交给外部
+  ClamAV/YARA（病毒库/规则与结论都是它的，unpackvet 不更新它，
+  扫描干净不保证安全；扫描上限单条目 256 MiB、总量 512 MiB，
+  超限条目按未扫描阻断）。不恢复时间戳/属主；ZIP 只支持
+  stored/deflate，加密条目不支持解压与扫描。
 - **硬上限：** 超过 2 GiB、超过 1,000,000 个条目、文件名/链接目标
   超过 64 KiB 的包会被拒绝（退出码 `2`）。不支持分卷 ZIP。
 - **资源预算（check）：** 输入大小、条目数、路径深度、链接数、发现
@@ -458,11 +508,11 @@ pre-commit 钩子（压缩包提交前预检）见 [docs/pre-commit.md](docs/pre
 
 ## 路线图
 
-- 之后视需求：给 `extract` 加内容扫描联动（ClamAV/YARA），以及
-  可能的更多格式（bzip2/xz/zstd 压缩 TAR、RAR、7z 目前明确
-  不支持，会报 `UNSUPPORTED_FORMAT`，不假装检查过）。嵌套递归
-  体检与受控解压已在 v0.3.0 落地；MCP server 模式已在 v0.1.3
-  落地（[docs/mcp.md](docs/mcp.md)）；`.tar.gz` 全量体检与
+- 之后视需求：更多格式（xz/zstd 压缩 TAR、RAR、7z 目前明确
+  不支持，会报 `UNSUPPORTED_FORMAT`，不假装检查过）。bzip2 与
+  可选 ClamAV/YARA 内容扫描联动已在 v0.5.0 落地；嵌套递归体检
+  与受控解压已在 v0.3.0 落地；MCP server 模式已在 v0.1.3 落地
+  （[docs/mcp.md](docs/mcp.md)）；`.tar.gz` 全量体检与
   `--fail-on` 可配置阈值已在 v0.1.8 落地。
 
 ## 同系列工具

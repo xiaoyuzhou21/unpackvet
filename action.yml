@@ -1,6 +1,6 @@
 name: "unpackvet — vet archives before extracting"
 description: >-
-  Read-only pre-extraction check of ZIP / TAR / .tar.gz / single-file gzip
+  Read-only pre-extraction check of ZIP / TAR / .tar.gz / .tar.bz2 / single-file gzip/bzip2, optional external ClamAV/YARA content scan
   (path traversal, escaping links, decompression bombs, disguises,
   legacy-encoding mojibake). Fails the step when findings reach the gate
   threshold. 解压前先体检：只读检查压缩包，达到门禁阈值即让步骤失败。
@@ -11,7 +11,7 @@ branding:
 
 inputs:
   path:
-    description: "Archive file to check (ZIP, TAR, .tar.gz/.tgz, single-file gzip). 要体检的压缩包路径。"
+    description: "Archive file to check (ZIP, TAR, .tar.gz/.tgz, .tar.bz2/.tbz2, single-file gzip/bzip2). 要体检的压缩包路径。"
     required: true
   policy:
     description: "Policy preset: default|strict|strict-ci|windows|linux|agent|release. 策略预设。"
@@ -30,7 +30,15 @@ inputs:
     required: false
     default: ""
   version:
-    description: "unpackvet release to download, e.g. v0.4.1. Empty = latest release. 要下载的版本，空=最新。"
+    description: "unpackvet release to download, e.g. v0.5.0. Empty = latest release. 要下载的版本，空=最新。"
+    required: false
+    default: ""
+  content-scan:
+    description: "Optional external content scan: clamav|yara|both (scanner must be installed on the runner; missing scanner fails the gate with exit 2, never pretend-clean). 可选外部内容扫描，runner 上须先装扫描器。"
+    required: false
+    default: ""
+  yara-rules:
+    description: "YARA rules file (required when content-scan is yara/both). YARA 规则文件。"
     required: false
     default: ""
   lang:
@@ -60,6 +68,8 @@ runs:
         UV_SARIF: ${{ inputs.sarif-file }}
         UV_VERSION: ${{ inputs.version }}
         UV_LANG: ${{ inputs.lang }}
+        UV_SCAN: ${{ inputs.content-scan }}
+        UV_YARA_RULES: ${{ inputs.yara-rules }}
       run: |
         set -uo pipefail
         case "$(uname -s)-$(uname -m)" in
@@ -87,6 +97,8 @@ runs:
         args=(check "$UV_PATH" --policy "$UV_POLICY" --lang "$UV_LANG")
         [ -n "$UV_FAIL_ON" ] && args+=(--fail-on "$UV_FAIL_ON")
         [ -n "$UV_MAX_RATIO" ] && args+=(--max-ratio "$UV_MAX_RATIO")
+        [ -n "$UV_SCAN" ] && args+=(--content-scan "$UV_SCAN")
+        [ -n "$UV_YARA_RULES" ] && args+=(--yara-rules "$UV_YARA_RULES")
         set +e
         "$bin" "${args[@]}" --json > "$tmp/report.json"
         code=$?

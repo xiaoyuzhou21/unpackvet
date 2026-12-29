@@ -22,6 +22,7 @@ pub(crate) enum Flow {
 
 pub(crate) struct GzipStats {
     pub decompressed: u64,
+    #[allow(dead_code)]
     pub members: u32,
     /// True when the sink asked to stop before the stream ended
     /// (CRC/ISIZE of the unfinished member were not verified).

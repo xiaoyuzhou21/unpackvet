@@ -39,15 +39,16 @@ unpackvet mcp --lang en  # English descriptions
 
 ### 工具 `check_archive`
 
-解压前只读体检一个 ZIP / TAR（未压缩与 `.tar.gz`/`.tgz`，
-内存流式解压、不落盘）/ 单文件 gzip，返回与 CLI `--json` 完全
+解压前只读体检一个 ZIP / TAR（未压缩、`.tar.gz`/`.tgz`、
+`.tar.bz2`/`.tbz2`，内存流式解压、不落盘）/ 单文件 gzip/bzip2，
+返回与 CLI `--json` 完全
 相同的报告（同时放在 `content[0].text` 与 `structuredContent`）。
 
 输入：
 
 | 参数 | 类型 | 说明 |
 | --- | --- | --- |
-| `path` | string，必填 | 要体检的压缩包路径（ZIP、TAR、`.tar.gz`/`.tgz` 或单文件 gzip；RAR/7z、bzip2/xz/zstd 压缩 TAR 不支持，见下） |
+| `path` | string，必填 | 要体检的压缩包路径（ZIP、TAR、`.tar.gz`/`.tgz`、`.tar.bz2`/`.tbz2` 或单文件 gzip/bzip2；RAR/7z、xz/zstd 压缩 TAR 不支持，见下） |
 | `max_ratio` | number，可选 | 未压缩:压缩比例超过此值报 `BOMB_RATIO`，默认 100，与 CLI 相同 |
 | `fail_on` | string，可选 | `info`/`warn`/`high`/`critical`；达到该级别即 `verdict` 为 `block`，默认随 `policy` 预设（default 为 `high`），与 CLI `--fail-on` 相同 |
 | `policy` | string，可选 | `default`/`strict`/`strict-ci`/`windows`/`linux`/`agent`/`release` 策略预设，与 CLI `--policy` 相同；显式 `fail_on`/`max_ratio` 优先 |
@@ -58,13 +59,13 @@ unpackvet mcp --lang en  # English descriptions
 都会以 `isError: true` 返回，不会悄悄忽略。
 
 输出即 CLI JSON 报告：`tool`、`version`、`file`、`format`
-（`zip`/`tar`/`tar.gz`/`gzip`/`unsupported`/`unknown`）、`entries`、
+（`zip`/`tar`/`tar.gz`/`tar.bz2`/`gzip`/`bzip2`/`unsupported`/`unknown`）、`entries`、
 `total_uncompressed`、`total_compressed`、`verdict`
 （`ok`/`warn`/`block`）、`status`
 （`no_structural_findings`/`structural_findings_present`/
-`not_checked`）、`coverage`
+`content_findings_present`/`not_checked`）、`coverage`
 （`structure`/`contents`/`crc`/`nested_archives`/`sizes`，实际
-查了什么）、`fail_on`、`policy`、`nested`（`checked`/`unchecked` 计数）、`findings[]`（`severity`/`code`/`entry`/
+查了什么；MCP 永不内容扫描，`contents` 恒 `not_checked`、`content_scan.status` 恒 `not_requested`）、`fail_on`、`policy`、`nested`（`checked`/`unchecked` 计数）、`content_scan`、`findings[]`（`severity`/`code`/`entry`/
 `message`/`suggestion`，可选 `preview`，`ENCODING_LEGACY` 另带
 `encoding`）。工具的 `outputSchema`
 在 `tools/list` 里声明了同一结构。finding code 的完整表见
@@ -121,15 +122,15 @@ server keeps running.
 ### Tool: `check_archive`
 
 Read-only pre-extraction check of one ZIP / TAR (uncompressed and
-`.tar.gz`/`.tgz`, stream-decompressed in memory, never to disk) /
-single-file gzip archive; returns exactly the report the CLI emits
+`.tar.gz`/`.tgz`, `.tar.bz2`/`.tbz2`, stream-decompressed in
+memory, never to disk) / single-file gzip/bzip2 archive; returns exactly the report the CLI emits
 with `--json` (both as `content[0].text` and as `structuredContent`).
 
 Input:
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
-| `path` | string, required | Archive to check (ZIP, TAR, `.tar.gz`/`.tgz`, or single-file gzip; RAR/7z and bzip2/xz/zstd-compressed TAR unsupported) |
+| `path` | string, required | Archive to check (ZIP, TAR, `.tar.gz`/`.tgz`, `.tar.bz2`/`.tbz2`, or single-file gzip/bzip2; RAR/7z and xz/zstd-compressed TAR unsupported) |
 | `max_ratio` | number, optional | Flag `BOMB_RATIO` above this uncompressed:compressed ratio; default 100, as in the CLI |
 | `fail_on` | string, optional | `info`/`warn`/`high`/`critical`; findings at or above it make `verdict` `block`; default follows the `policy` preset (`high` for default), as CLI `--fail-on` |
 | `policy` | string, optional | `default`/`strict`/`strict-ci`/`windows`/`linux`/`agent`/`release` preset, as CLI `--policy`; explicit `fail_on`/`max_ratio` win |
@@ -141,7 +142,7 @@ a `fail_on`/`policy` outside the enum, a non-boolean `nested`, or `nested_depth`
 silently ignored.
 
 The output is the CLI JSON report: `tool`, `version`, `file`,
-`format` (`zip`/`tar`/`tar.gz`/`gzip`/`unsupported`/`unknown`),
+`format` (`zip`/`tar`/`tar.gz`/`tar.bz2`/`gzip`/`bzip2`/`unsupported`/`unknown`),
 `entries`, `total_uncompressed`, `total_compressed`, `verdict`
 (`ok`/`warn`/`block`), `status` (`no_structural_findings`/
 `structural_findings_present`/`not_checked`), `coverage`

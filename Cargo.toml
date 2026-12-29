@@ -1,12 +1,12 @@
 [package]
 name = "unpackvet"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
-description = "Archive preflight checker and safe extractor: vet ZIP/TAR/tar.gz before extraction, extract under strict limits"
+description = "Archive preflight checker and safe extractor: vet ZIP/TAR/tar.gz/tar.bz2 before extraction, optional ClamAV/YARA content scan, extract under strict limits"
 repository = "https://github.com/xiaoyuzhou21/unpackvet"
 readme = "README.md"
-keywords = ["archive", "zip", "tar", "gzip", "security"]
+keywords = ["archive", "zip", "tar", "bzip2", "security"]
 categories = ["command-line-utilities"]
 rust-version = "1.74"
 

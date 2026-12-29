@@ -1,13 +1,14 @@
 ---
 name: unpackvet
-description: Pre-extraction safety check and controlled extraction for ZIP/TAR/.tar.gz/gzip archives. Use before extracting, unpacking, or running anything from an archive you did not create yourself — run `unpackvet check <file> --json` first and obey the exit code, or extract with `unpackvet extract <file> --to <dir> --policy strict`.
+description: Pre-extraction safety check and controlled extraction for ZIP/TAR/.tar.gz/.tar.bz2/gzip/bzip2 archives, with optional external ClamAV/YARA content scanning. Use before extracting, unpacking, or running anything from an archive you did not create yourself — run `unpackvet check <file> --json` first and obey the exit code, or extract with `unpackvet extract <file> --to <dir> --policy strict`.
 ---
 
 # unpackvet — check before you extract
 
 `unpackvet` is a pre-extraction checker and controlled extractor
-for ZIP, TAR (uncompressed and `.tar.gz`/`.tgz`) and single-file
-gzip archives. `check` (the default) is read-only — `.tar.gz` is
+for ZIP, TAR (uncompressed, `.tar.gz`/`.tgz`, `.tar.bz2`/`.tbz2`)
+and single-file gzip/bzip2 archives. `check` (the default) is
+read-only — `.tar.gz`/`.tar.bz2` is
 stream-decompressed in memory only, never to disk — and nested
 archives are checked recursively. It reports structural risks
 (path traversal / Zip-Slip, escaping symlinks and hardlinks,
@@ -35,7 +36,7 @@ and do not extract first and check later.
 | --------- | ------- | ---------------- |
 | `0` | No findings at or above `--fail-on` (default `high`; `verdict` is `"ok"` or `"warn"`). | Extraction may proceed — prefer `unpackvet extract <file> --to <dir> --policy strict` as the extraction step. If `verdict` is `"warn"`, surface the warnings to the user (e.g. mojibake previews, unchecked nested archives, executables) before or alongside extracting. |
 | `1` | At least one finding at or above `--fail-on` (default `high`/`critical`; `verdict` is `"block"`). | **Stop. Do not extract.** Report the blocking findings (`code`, `entry`, `message`, `suggestion`) to the user and wait for their decision. |
-| `2` | Usage/parse error: unreadable, unsupported (e.g. RAR/7z, bzip2/xz/zstd-compressed TAR), or corrupt archive. `verdict` is `"block"` here too — branch on exit code first. | **Stop. Nothing was verified.** "unpackvet could not check it" is not "it is safe". Tell the user what failed and ask how to proceed; do not fall back to extracting unchecked. |
+| `2` | Usage/parse error: unreadable, unsupported (e.g. RAR/7z, xz/zstd-compressed TAR), requested content scanner unavailable, or corrupt archive. `verdict` is `"block"` here too — branch on exit code first. | **Stop. Nothing was verified.** "unpackvet could not check it" is not "it is safe". Tell the user what failed and ask how to proceed; do not fall back to extracting unchecked. |
 
 ## Hard prohibitions
 
@@ -67,7 +68,7 @@ and do not extract first and check later.
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "file": "downloads.zip",
   "format": "zip",
   "entries": 128,
@@ -103,9 +104,13 @@ and do not extract first and check later.
   such as `checked`, `not_checked`, `outer_only`, `declared_only`,
   `measured_stream`, `partial`, `not_applicable`, `none`).
   `nested_archives` is `checked`/`partial`/`not_checked`
-  (`--no-nested`); file contents are always `not_checked`; top-level
-  ZIP CRCs are `not_checked` and ZIP/TAR sizes `declared_only`,
-  while gzip/tar.gz CRCs are `checked` and sizes `measured_stream`.
+  (`--no-nested`); `contents` is `not_checked` by default,
+  `scanned_external` only when a requested `--content-scan`
+  covered every entry, else `partial` (see `content_scan`
+  accounting: status/scanners/entries_scanned/
+  entries_not_scanned/matches); top-level ZIP CRCs are
+  `not_checked` and ZIP/TAR sizes `declared_only`, while
+  compressed-TAR CRCs are `checked` and sizes `measured_stream`.
   State these limits when reporting a pass.
 - `findings[].code`: stable machine-readable code (see table below).
   Branch on `code`, not on `message` text.
@@ -154,10 +159,15 @@ and do not extract first and check later.
 | `SPECIAL_FILE` | high | Block. Device/FIFO/socket node; never extract as root. |
 | `SETUID` | high | Block. setuid/setgid bits may escalate privileges when run. |
 | `ABSOLUTE_PATH` | high | Block. Entry would write to an absolute path. |
-| `BOMB_RATIO` | high; critical past the 4 GiB gzip/tar.gz stream cap | Block. Possible decompression bomb. |
+| `BOMB_RATIO` | high; critical past the 4 GiB compressed-stream cap | Block. Possible decompression bomb. |
 | `LONG_PATH` | warn | Warn; path too long for Windows extraction. |
-| `UNSUPPORTED_FORMAT` | high, exit 2 | bzip2/xz/zstd-compressed TAR, RAR/7z etc. not supported; never treat as checked. |
-| `GZIP_INNER_UNKNOWN` | warn | Single-file gzip, inner type unknown; whole stream verified and size measured, but only the outer layer was checked — re-check the inner file after decompressing. |
+| `UNSUPPORTED_FORMAT` | high, exit 2 | xz/zstd-compressed TAR, RAR/7z etc. not supported; never treat as checked. |
+| `GZIP_INNER_UNKNOWN` / `BZIP2_INNER_UNKNOWN` | warn | Single-file gzip/bzip2, inner type unknown; whole stream verified and size measured, but only the outer layer was checked — re-check the inner file after decompressing. |
+| `MALWARE_DETECTED` | critical (`--content-scan`) | Block. External ClamAV flags entry contents as malware. |
+| `YARA_MATCH` | high (`--content-scan`) | Block. External YARA rule matches entry contents. |
+| `CONTENT_NOT_SCANNED` | high (`--content-scan`) | Block. Entry/inner contents were not scanned; not scanned is not clean. |
+| `CONTENT_SCAN_ERROR` | high (`--content-scan`) | Block. External scanner errored/timed out; results incomplete. |
+| `CONTENT_SCAN_UNAVAILABLE` | critical, exit 2 (`--content-scan`) | Stop. Requested scanner/rules unavailable; contents not scanned. |
 | `ENCRYPTED` | high | Block. Contents cannot be verified before extraction. |
 | `DOUBLE_EXTENSION` | high | Block; likely type disguise (`invoice.pdf.exe`). |
 | `EXECUTABLE` | warn | Warn; list the executables/scripts. Never run them. |
@@ -197,15 +207,20 @@ disguised under a non-archive name is not recursed into.
 
 ## Scope limits to state honestly
 
-- ZIP, TAR (uncompressed and `.tar.gz`/`.tgz`) and single-file gzip
-  only. bzip2/xz/zstd-compressed TAR, RAR/7z (and anything else)
+- ZIP, TAR (uncompressed, `.tar.gz`/`.tgz`, `.tar.bz2`/`.tbz2`)
+  and single-file gzip/bzip2 only. xz/zstd-compressed TAR,
+  RAR/7z (and anything else)
   returns exit `2` — report that as "unsupported, unchecked", never
   as a pass.
-- `check` never extracts to disk (`.tar.gz`/gzip is
+- `check` never extracts to disk (`.tar.gz`/`.tar.bz2` is
   stream-decompressed in memory only, per-member CRC/ISIZE verified,
   4 GiB stream cap). `extract` writes only under its hard rules
   (see README) and is not antivirus: contents are not scanned for
-  malware (no ClamAV/YARA yet). Not affiliated with WinRAR or 7-Zip.
+  malware by default; `--content-scan clamav|yara|both` delegates
+  to an external scanner (private temp dir, deleted after;
+  missing scanner = exit 2, unscanned entries block). Verdicts
+  are the external tool's; scanned-clean is not a safety
+  guarantee. MCP never scans. Not affiliated with WinRAR or 7-Zip.
 - Top-level ZIP checking reads the central directory's declared
   values (nested bodies are read and CRC-verified; `extract`
   verifies every entry's size/CRC while writing). Hard limits:

@@ -192,6 +192,7 @@ pub(crate) struct ExtractOpts {
     max_file: Option<u64>,
     max_depth: Option<u64>,
     lang: Lang,
+    scan: crate::scan::ScanOpts,
 }
 
 #[derive(Clone, Copy)]
@@ -264,6 +265,7 @@ pub(crate) fn parse_extract_cli(args: &[String], lang: Lang) -> Cli {
     let mut max_total: Option<u64> = None;
     let mut max_file: Option<u64> = None;
     let mut max_depth: Option<u64> = None;
+    let mut scan_opts = crate::scan::ScanOpts::default();
 
     let mut toks: Vec<String> = Vec::new();
     for a in args {
@@ -404,6 +406,64 @@ pub(crate) fn parse_extract_cli(args: &[String], lang: Lang) -> Cli {
                     .into())
                 }
             },
+            "--content-scan" => match value!().and_then(|v| crate::scan::ScanKind::parse(&v)) {
+                Some(k) => scan_opts.kind = Some(k),
+                None => {
+                    return err(pick(
+                        lang,
+                        "--content-scan 只接受 clamav|yara|both（外部扫描器联动，默认不扫描）",
+                        "--content-scan expects clamav|yara|both (external scanner integration; off by default)",
+                    )
+                    .into())
+                }
+            },
+            "--yara-rules" => match value!() {
+                Some(v) => scan_opts.yara_rules = Some(v),
+                None => {
+                    return err(pick(
+                        lang,
+                        "--yara-rules 后面需要规则文件路径",
+                        "--yara-rules needs a rules file path",
+                    )
+                    .into())
+                }
+            },
+            "--clamscan-path" => match value!() {
+                Some(v) => scan_opts.clamscan_path = Some(v),
+                None => {
+                    return err(pick(
+                        lang,
+                        "--clamscan-path 后面需要 clamscan 路径",
+                        "--clamscan-path needs the clamscan path",
+                    )
+                    .into())
+                }
+            },
+            "--yara-path" => match value!() {
+                Some(v) => scan_opts.yara_path = Some(v),
+                None => {
+                    return err(pick(
+                        lang,
+                        "--yara-path 后面需要 yara 路径",
+                        "--yara-path needs the yara path",
+                    )
+                    .into())
+                }
+            },
+            "--scan-timeout" => match value!()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|n| (1..=86400).contains(n))
+            {
+                Some(n) => scan_opts.timeout_secs = n,
+                None => {
+                    return err(pick(
+                        lang,
+                        "--scan-timeout 只接受 1-86400 的秒数",
+                        "--scan-timeout expects seconds in 1-86400",
+                    )
+                    .into())
+                }
+            },
             s if s.starts_with('-') && s.len() > 1 => {
                 return err(if lang.is_zh() {
                     format!("不认识的选项「{s}」。试试 unpackvet --help")
@@ -438,6 +498,9 @@ pub(crate) fn parse_extract_cli(args: &[String], lang: Lang) -> Cli {
         )
         .into());
     };
+    if let Err(msg) = scan_opts.validate(lang) {
+        return err(msg);
+    }
     Cli::Extract(ExtractOpts {
         file,
         to,
@@ -452,6 +515,7 @@ pub(crate) fn parse_extract_cli(args: &[String], lang: Lang) -> Cli {
         max_file,
         max_depth,
         lang,
+        scan: scan_opts,
     })
 }
 
@@ -1673,6 +1737,27 @@ fn extract_inner(opts: &ExtractOpts) -> Outcome {
     };
     let format = report.format;
     report.apply_policy(opts.policy, opts.fail_on);
+    if opts.scan.requested() {
+        // External content scan before anything is written; the
+        // scan materialises entry bodies from the same checked
+        // bytes into a private temp dir and deletes them after.
+        crate::scan::apply_content_scan(
+            &mut report,
+            &entries,
+            &data,
+            &opts.scan,
+            opts.nested,
+            lang,
+        );
+        report
+            .findings
+            .sort_by_key(|f| std::cmp::Reverse(f.severity));
+        if report.content_scan.status == "unavailable" {
+            let mut out = Outcome::failed(format, archive_sha256, report.content_scan.note.clone());
+            out.report = Some(report);
+            return out;
+        }
+    }
     if report.exit_override.is_some() {
         let msg = report
             .findings
@@ -1699,6 +1784,23 @@ fn extract_inner(opts: &ExtractOpts) -> Outcome {
         .collect();
     let (plan, hard_refusals) = validate_entries(&entries, format, opts, limits);
     refusals.extend(hard_refusals);
+    if report.content_scan.blocks_extract()
+        && !refusals
+            .iter()
+            .any(|r| r.contains("CONTENT_") || r.contains("MALWARE") || r.contains("YARA"))
+    {
+        refusals.push(if lang.is_zh() {
+            format!(
+                "[CONTENT_SCAN] 内容扫描未完成或有命中（状态 {}），拒绝解压",
+                report.content_scan.status
+            )
+        } else {
+            format!(
+                "[CONTENT_SCAN] content scan incomplete or matched (status {}); refusing to extract",
+                report.content_scan.status
+            )
+        });
+    }
 
     // ZIP local-header pre-validation + overlap check.
     if format == "zip" {
@@ -2197,6 +2299,83 @@ fn write_all(
             }
             x.finish()
         }
+        "tar.bz2" => {
+            let max_total = writer.limits.max_total;
+            let mut x = TarExtractor::new(lang, writer, entries, plan);
+            let mut feed_err: Option<String> = None;
+            let max_out = max_total
+                .saturating_add((entries.len() as u64 + 16) * 1024)
+                .saturating_add(1024 * 1024);
+            let stats = crate::bzip2::bunzip2(data, max_out, |chunk| match x.feed(chunk) {
+                Ok(()) => inflate::Flow::Continue,
+                Err(m) => {
+                    feed_err = Some(m);
+                    inflate::Flow::Stop
+                }
+            });
+            if let Some(m) = feed_err {
+                return Err(m);
+            }
+            let stats = stats.map_err(|m| {
+                if lang.is_zh() {
+                    format!("tar.bz2 解压流损坏：{m}")
+                } else {
+                    format!("tar.bz2 stream is corrupt: {m}")
+                }
+            })?;
+            if stats.stopped_early {
+                return Err(pick(
+                    lang,
+                    "tar.bz2 流未完整校验，拒绝按已解压处理",
+                    "tar.bz2 stream was not fully verified; refusing to treat it as extracted",
+                )
+                .into());
+            }
+            x.finish()
+        }
+        "bzip2" => {
+            let e = &entries[0];
+            let p = &plan[0];
+            let mut temp = writer.begin_file(&p.components, p.mode)?;
+            let mut sink_err: Option<String> = None;
+            let stats = crate::bzip2::bunzip2(data, writer.limits.max_file, |chunk| {
+                match temp.sink.write_chunk(chunk) {
+                    Ok(()) => inflate::Flow::Continue,
+                    Err(m) => {
+                        sink_err = Some(m);
+                        inflate::Flow::Stop
+                    }
+                }
+            });
+            let result = (|| -> Result<(), String> {
+                if let Some(m) = sink_err {
+                    return Err(m);
+                }
+                let stats = stats.map_err(|m| {
+                    if lang.is_zh() {
+                        format!("bzip2 解压流损坏：{m}")
+                    } else {
+                        format!("bzip2 stream is corrupt: {m}")
+                    }
+                })?;
+                if stats.stopped_early || stats.decompressed != e.uncompressed {
+                    return Err(pick(
+                        lang,
+                        "bzip2 实际解压大小与体检不一致，中止",
+                        "bzip2 actual decompressed size differs from the checked size; aborting",
+                    )
+                    .into());
+                }
+                Ok(())
+            })();
+            match result {
+                Ok(()) => writer.finish_file(temp),
+                Err(m) => {
+                    writer.abort_temp(&temp);
+                    Err(m)
+                }
+            }
+        }
         "gzip" => {
             let e = &entries[0];
             let p = &plan[0];
@@ -2242,8 +2421,8 @@ fn write_all(
         }
         _ => Err(pick(
             lang,
-            "这个格式不能解压（只支持 ZIP/TAR/.tar.gz/单文件 gzip）",
-            "this format cannot be extracted (ZIP/TAR/.tar.gz/single-file gzip only)",
+            "这个格式不能解压（只支持 ZIP/TAR/.tar.gz/.tar.bz2/单文件 gzip/bzip2）",
+            "this format cannot be extracted (ZIP/TAR/.tar.gz/.tar.bz2/single-file gzip/bzip2 only)",
         )
         .into()),
     }
@@ -2319,8 +2498,13 @@ fn print_outcome(opts: &ExtractOpts, o: &Outcome) {
                 .collect::<Vec<_>>()
                 .join(",")
         );
+        let content_scan = o
+            .report
+            .as_ref()
+            .map(|r| r.content_scan.to_json())
+            .unwrap_or_else(|| crate::scan::ContentScan::default().to_json());
         println!(
-            "{{\"tool\":\"unpackvet\",\"version\":{},\"command\":\"extract\",\"file\":{},\"format\":{},\"destination\":{},\"policy\":{},\"status\":{},\"archive_sha256\":{},\"files_extracted\":{},\"dirs_created\":{},\"bytes_written\":{},\"nested\":{},\"entries\":{},\"findings\":{},\"refusals\":{},\"overwritten\":{},\"error\":{},\"cleanup\":{}}}",
+            "{{\"tool\":\"unpackvet\",\"version\":{},\"command\":\"extract\",\"file\":{},\"format\":{},\"destination\":{},\"policy\":{},\"status\":{},\"archive_sha256\":{},\"files_extracted\":{},\"dirs_created\":{},\"bytes_written\":{},\"nested\":{},\"content_scan\":{},\"entries\":{},\"findings\":{},\"refusals\":{},\"overwritten\":{},\"error\":{},\"cleanup\":{}}}",
             json_str(VERSION),
             json_str(&opts.file),
             json_str(o.format),
@@ -2332,6 +2516,7 @@ fn print_outcome(opts: &ExtractOpts, o: &Outcome) {
             o.dirs_created,
             o.bytes_written,
             nested,
+            content_scan,
             entries,
             findings,
             refusals,
@@ -2441,11 +2626,42 @@ fn print_outcome(opts: &ExtractOpts, o: &Outcome) {
     if let Some(note) = &o.cleanup_note {
         out.push_str(&format!("{}\n", sanitize_terminal(note)));
     }
-    out.push_str(pick(
-        lang,
-        "（extract 只保证结构与限额安全，不扫描内容查恶意软件；解出的程序运行前仍请确认来源可信。）\n",
-        "(extract guarantees structural/limit safety only; contents are not scanned for malware — confirm the source before running anything extracted.)\n",
-    ));
+    if let Some(report) = &o.report {
+        if report.content_scan.requested {
+            if lang.is_zh() {
+                out.push_str(&format!(
+                    "内容扫描（外部 {}）: 状态 {}，已扫 {} 个条目，没扫到 {} 个，命中 {} 条。\n",
+                    report.content_scan.scanners.join("+"),
+                    report.content_scan.status,
+                    report.content_scan.entries_scanned,
+                    report.content_scan.entries_not_scanned,
+                    report.content_scan.matches
+                ));
+            } else {
+                out.push_str(&format!(
+                    "Content scan (external {}): status {}, {} entr(ies) scanned, {} not scanned, {} match(es).\n",
+                    report.content_scan.scanners.join("+"),
+                    report.content_scan.status,
+                    report.content_scan.entries_scanned,
+                    report.content_scan.entries_not_scanned,
+                    report.content_scan.matches
+                ));
+            }
+        }
+    }
+    if o.report.as_ref().is_some_and(|r| r.content_scan.requested) {
+        out.push_str(pick(
+            lang,
+            "（extract 只保证结构与限额安全；本次内容扫描结论来自外部扫描器，unpackvet 本身不是杀毒软件，没命中不等于绝对安全，解出的程序运行前仍请确认来源可信。）\n",
+            "(extract guarantees structural/limit safety only; the content-scan verdict came from the external scanner — unpackvet itself is not antivirus and no match does not mean absolutely safe. Confirm the source before running anything extracted.)\n",
+        ));
+    } else {
+        out.push_str(pick(
+            lang,
+            "（extract 只保证结构与限额安全，不扫描内容查恶意软件；解出的程序运行前仍请确认来源可信。）\n",
+            "(extract guarantees structural/limit safety only; contents are not scanned for malware — confirm the source before running anything extracted.)\n",
+        ));
+    }
     print!("{out}");
 }
 

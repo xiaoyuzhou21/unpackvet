@@ -4,21 +4,25 @@
 
 > Vet an archive **before** you extract it.
 >
-> 解压之前，先给压缩包做一次体检：只读检查 ZIP / TAR / `.tar.gz` 的路径穿越、链接逃逸、解压炸弹、双扩展名伪装与 GBK 中文乱码，嵌套包递归体检；确需解压时用受控的 `unpackvet extract --policy strict`。**ok ≠ 安全**。完整中文说明见 [README.zh-CN.md](README.zh-CN.md)。
+> 解压之前，先给压缩包做一次体检：只读检查 ZIP / TAR / `.tar.gz` / `.tar.bz2` 的路径穿越、链接逃逸、解压炸弹、双扩展名伪装与 GBK 中文乱码，嵌套包递归体检；确需解压时用受控的 `unpackvet extract --policy strict`。**ok ≠ 安全**。完整中文说明见 [README.zh-CN.md](README.zh-CN.md)。
 
 [![CI](https://img.shields.io/github/actions/workflow/status/xiaoyuzhou21/unpackvet/ci.yml?branch=main&label=CI)](https://github.com/xiaoyuzhou21/unpackvet/actions)
 [![Release](https://img.shields.io/github/v/release/xiaoyuzhou21/unpackvet)](https://github.com/xiaoyuzhou21/unpackvet/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![xiaoyuzhou21/unpackvet MCP server](https://glama.ai/mcp/servers/xiaoyuzhou21/unpackvet/badges/score.svg)](https://glama.ai/mcp/servers/xiaoyuzhou21/unpackvet)
 
-**Small single binary · read-only check + controlled extract · ZIP + TAR + `.tar.gz`/`.tgz` + single-file gzip · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
+**Small single binary · read-only check + controlled extract · ZIP + TAR + `.tar.gz`/`.tgz` + `.tar.bz2`/`.tbz2` + single-file gzip/bzip2 · optional ClamAV/YARA content-scan integration · JSON + exit codes for agents/CI.** Install: grab a [release binary](https://github.com/xiaoyuzhou21/unpackvet/releases) (Linux/macOS/Windows), or `git clone https://github.com/xiaoyuzhou21/unpackvet && cd unpackvet && cargo build --release --locked`
 
 `unpackvet` is a small pre-extraction checker **and** controlled
-extractor for ZIP, TAR (uncompressed and `.tar.gz`/`.tgz`) and
-single-file gzip archives. `check` (the default) is read-only: a
-`.tar.gz` is stream-decompressed in memory only (never written to
-disk) and its entries get the full TAR checks; nested archives are
-checked recursively. It inspects entry names, links, sizes and
+extractor for ZIP, TAR (uncompressed, `.tar.gz`/`.tgz` and
+`.tar.bz2`/`.tbz2`) and single-file gzip/bzip2 archives. `check`
+(the default) is read-only: a `.tar.gz`/`.tar.bz2` is
+stream-decompressed in memory only (never written to disk) and its
+entries get the full TAR checks; nested archives are checked
+recursively. Optionally (`--content-scan clamav|yara|both`) entry
+contents can be handed to an external ClamAV/YARA scanner you
+installed, with the result folded into the same report and gate —
+unpackvet itself is still not antivirus (see below). It inspects entry names, links, sizes and
 structure, and reports the things that tend to bite *after*
 extraction: path traversal (Zip-Slip), escaping symlinks/hardlinks,
 write-through-link entries, device/FIFO special files,
@@ -40,9 +44,9 @@ strict` be the extraction step.
 
 ## Desktop app (no command line, direct install)
 
-Drag a ZIP/TAR/gzip archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, legacy-encoding filename mojibake. The app never extracts and never modifies the file (controlled extraction is CLI-only: `unpackvet extract --policy strict`).
+Drag a ZIP/TAR/gzip/bzip2 archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, legacy-encoding filename mojibake. The app never extracts and never modifies the file (controlled extraction is CLI-only: `unpackvet extract --policy strict`).
 
-**[⬇️ Download the desktop app (v0.4.1, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.4.1)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
+**[⬇️ Download the desktop app (v0.5.0, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.0)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
 
 ## Install (one line / let your AI do it / manual)
 
@@ -71,29 +75,53 @@ unpackvet covers two slices of the archive workflow: the
 **controlled extraction** (`extract`, explicit opt-in). To be explicit:
 
 - ✅ **`check` never extracts.** The check command (and the MCP
-  server) never extracts to disk, writes, or modifies archive
-  contents (`.tar.gz`/gzip is stream-decompressed in memory only).
-  Extraction happens only through the explicit `extract` command,
-  under the hard rules below — never as a side effect of checking.
-- ❌ **Not antivirus.** It does not scan file contents for malware and
-  makes no claim that an archive is "safe" — only that its structure did
-  or did not trip the checks below. **ok ≠ safe.**
-- ❌ **ZIP, TAR (uncompressed and `.tar.gz`/`.tgz`) and single-file
-  gzip only** (check and extract). `.tar.gz`/`.tgz` is
-  stream-decompressed in memory for the check (never to disk),
-  each gzip member's CRC32/ISIZE/FHCRC is verified, and entries
-  get the full TAR checks; trailing garbage or a glued-on second
-  archive is refused (exit code `2`). bzip2/xz/zstd-compressed TAR,
-  RAR and 7z are **not** supported; they are reported as
-  `UNSUPPORTED_FORMAT` with exit code `2`, never silently passed.
-  Single-file gzip is verified as a whole stream (CRC/ISIZE,
-  measured decompressed size) and vetted at the outer layer; if
-  the inner content is itself an archive it is checked recursively
-  (below), otherwise inner contents are not checked.
+  server) never extracts to disk or modifies archive contents
+  (`.tar.gz`/`.tar.bz2` is stream-decompressed in memory only), and
+  by default writes nothing. The one documented exception: with
+  `--content-scan` entry contents are written to a private temp
+  directory (0700, generated names) for the external scanner and
+  deleted afterwards. Extraction happens only through the explicit
+  `extract` command, under the hard rules below — never as a side
+  effect of checking.
+- ❌ **Not antivirus.** By default it does not scan file contents
+  for malware and makes no claim that an archive is "safe" — only
+  that its structure did or did not trip the checks below.
+  `--content-scan clamav|yara|both` delegates content scanning to
+  an external scanner you installed; verdicts come from that tool,
+  a missing scanner is reported `CONTENT_SCAN_UNAVAILABLE` (exit
+  `2`, never pretend-clean), and unscanned entries block as
+  `CONTENT_NOT_SCANNED`. **ok ≠ safe**, with or without a scan.
+- ❌ **ZIP, TAR (uncompressed, `.tar.gz`/`.tgz` and
+  `.tar.bz2`/`.tbz2`) and single-file gzip/bzip2 only** (check and
+  extract). Compressed TAR is stream-decompressed in memory for
+  the check (never to disk) with stream CRCs verified (gzip
+  CRC32/ISIZE/FHCRC per member; bzip2 block CRC + combined CRC,
+  hand-written zero-dependency decoder), and entries get the full
+  TAR checks; trailing garbage or a glued-on second archive is
+  refused (exit code `2`), concatenated gzip/bzip2 streams are
+  decoded in sequence, and legacy randomised bzip2 blocks are
+  refused explicitly. xz/zstd-compressed TAR, RAR and 7z are
+  **not** supported; they are reported as `UNSUPPORTED_FORMAT`
+  with exit code `2`, never silently passed. Single-file
+  gzip/bzip2 is verified as a whole stream (CRC, measured
+  decompressed size) and vetted at the outer layer; if the inner
+  content is itself an archive it is checked recursively (below),
+  otherwise inner contents are not checked.
 - ❌ **Not affiliated with WinRAR or 7-Zip**, or with any other archiver.
 
 ## Status
 
+v0.5.0 — **bzip2 support** (`.tar.bz2`/`.tbz2` and single-file
+`.bz2` in check + extract + nested recursion; hand-written
+zero-dependency decoder, block + combined CRC verified,
+concatenated streams in sequence, trailing garbage refused) and
+**optional external content scanning** (`--content-scan
+clamav|yara|both` on check and extract: private temp dir,
+deleted after; missing scanner/rules = `CONTENT_SCAN_UNAVAILABLE`
+exit 2, unscanned entries = `CONTENT_NOT_SCANNED` blocking,
+matches = `MALWARE_DETECTED`/`YARA_MATCH`; JSON `content_scan`
+accounting and `coverage.contents: "scanned_external"|"partial"`;
+unpackvet itself remains not antivirus).
 v0.4.1 — **invisible-character names blocked** (new high
 `INVISIBLE_CHARS`: zero-width space/BOM/soft hyphen/tag chars in a
 name; ZWNJ/ZWJ joining and direction marks stay unflagged;
@@ -154,8 +182,8 @@ your device. The demo implements a simplified subset of the CLI rules.
 ## Usage
 
 ```sh
-unpackvet check <file> [--json|--sarif] [--policy PRESET] [--max-ratio N] [--fail-on LEVEL] [--no-nested] [--nested-depth N] [--lang zh|en]
-unpackvet extract <file> --to <dir> [--policy strict] [--overwrite] [--json] [--max-files N] [--max-total-size SIZE] [--max-file-size SIZE] [--max-depth N] [--no-nested] [--lang zh|en]
+unpackvet check <file> [--json|--sarif] [--policy PRESET] [--verify-data] [--content-scan clamav|yara|both] [--max-ratio N] [--fail-on LEVEL] [--no-nested] [--nested-depth N] [--lang zh|en]
+unpackvet extract <file> --to <dir> [--policy strict] [--overwrite] [--json] [--content-scan clamav|yara|both] [--max-files N] [--max-total-size SIZE] [--max-file-size SIZE] [--max-depth N] [--no-nested] [--lang zh|en]
 unpackvet mcp [--lang zh|en]   # MCP server (stdio, read-only check_archive)
 ```
 
@@ -168,6 +196,10 @@ unpackvet mcp [--lang zh|en]   # MCP server (stdio, read-only check_archive)
 | `--fail-on LEVEL` | Findings at or above this severity fail the gate (`verdict` `block`, exit `1`): `info\|warn\|high\|critical`, default follows the preset (`high` for `default`). |
 | `--no-nested` | Turn off recursive nested-archive checking (inners reported as unchecked `NESTED_ARCHIVE` warnings, `coverage.nested_archives: "not_checked"`). |
 | `--nested-depth N` | Nested recursion depth limit, 0–10 (default 3). Per-archive cap 64 MiB, total budget 256 MiB, at most 128 nested archives; over-limit inners are `NESTED_LIMIT` warnings and coverage becomes `partial`. |
+| `--content-scan clamav\|yara\|both` | Optional external content scanning (off by default; check + extract). Entry contents (nested inners separately) go to a private temp dir (0700, generated names, deleted after) and are scanned by external `clamscan`/`yara`; results fold into findings, `content_scan` JSON accounting and `coverage.contents` (`scanned_external` only when every entry was scanned, else `partial`). Missing scanner/rules: `CONTENT_SCAN_UNAVAILABLE`, exit `2`. Encrypted/over-cap (256 MiB per entry, 512 MiB total)/inner-not-separately-scanned: `CONTENT_NOT_SCANNED` (high). Matches: `MALWARE_DETECTED` (critical) / `YARA_MATCH` (high). Extract refuses on any incomplete scan or match. MCP never scans. |
+| `--yara-rules FILE` | YARA rules file (required for `--content-scan yara\|both`). |
+| `--clamscan-path PATH` / `--yara-path PATH` | Scanner program location when not on `PATH` (defaults `clamscan` / `yara`). |
+| `--scan-timeout SECS` | Per-scanner timeout (default 300); a timeout is `CONTENT_SCAN_ERROR`, never clean. |
 | `--lang zh\|en` | Interface language for help, the human report and errors. Explicit `--lang` wins (any position); without it the locale decides (`LC_ALL` > `LC_MESSAGES` > `LANG`; containing `zh` means Chinese, otherwise English). JSON field names always stay English; JSON values follow the language. |
 
 ### Exit codes
@@ -187,8 +219,8 @@ unpackvet mcp [--lang zh|en]   # MCP server (stdio, read-only check_archive)
 | `strict-ci` | `warn` | 50 | none (any warning blocks) |
 | `windows` | `high` | 100 | `WINDOWS_RESERVED`/`LONG_PATH`/`CASE_COLLISION` warn→high |
 | `linux` | `high` | 100 | `SYMLINK`/`HARDLINK` warn→high; `WINDOWS_RESERVED`/`LONG_PATH` warn→info; `CASE_COLLISION` →info |
-| `agent` | `warn` | 50 | `NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN`/`ENCODING_LEGACY`/`EXECUTABLE`/`ENCRYPTED` warn→high (a recursively checked-clean nested archive is `info` and does not block) |
-| `release` | `warn` | 20 | `DUPLICATE_ENTRY`/`CASE_COLLISION`/`ENCODING_LEGACY`/`NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN` warn→high |
+| `agent` | `warn` | 50 | `NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN`/`BZIP2_INNER_UNKNOWN`/`ENCODING_LEGACY`/`EXECUTABLE`/`ENCRYPTED` warn→high (a recursively checked-clean nested archive is `info` and does not block) |
+| `release` | `warn` | 20 | `DUPLICATE_ENTRY`/`CASE_COLLISION`/`ENCODING_LEGACY`/`NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN`/`BZIP2_INNER_UNKNOWN` warn→high |
 
 ### Safe extraction (`extract`)
 
@@ -236,9 +268,10 @@ can waive**:
 - **Verified placement.** ZIP entries are stored/deflate only,
   the local header must match the central directory (name, method,
   CRC/sizes), overlapping data ranges are refused, and every
-  entry's CRC32 and actual size are verified. TAR/tar.gz entries
-  are re-validated against the checked entry list while
-  streaming; gzip CRC/ISIZE are verified. Each file lands via a
+  entry's CRC32 and actual size are verified. TAR/tar.gz/tar.bz2
+  entries are re-validated against the checked entry list while
+  streaming; gzip CRC/ISIZE and bzip2 block/combined CRCs are
+  verified. Each file lands via a
   temp file in its target directory, placed only after
   verification (hard-link placement when not overwriting, so an
   existing file can never be silently replaced). Permissions are
@@ -250,14 +283,16 @@ can waive**:
   under `--overwrite` cannot be restored — the report names them.
 - `--json` reports `status` (`extracted`/`refused`/`failed`),
   `archive_sha256`, per-file `entries[]` with SHA-256, `findings`,
-  `refusals`, and cleanup notes. Extract is **not antivirus**:
-  contents are not scanned for malware (ClamAV/YARA integration
-  is future work, not present).
+  `refusals`, `content_scan` accounting, and cleanup notes.
+  Extract is **not antivirus**: contents are not scanned unless
+  you pass `--content-scan clamav|yara|both`, in which case an
+  incomplete scan or any match refuses extraction before anything
+  is written (scan verdicts come from the external tool).
 
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.4.1
+- uses: xiaoyuzhou21/unpackvet@v0.5.0
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -300,7 +335,7 @@ Report: 4 finding(s):
    Entry: inner.zip
    Fix: handle inner findings by their own severity; prefer unpackvet extract for the inner archive too
 
-(check vetted structure and nested archives read-only; tar.gz/gzip streams pass through memory only, nothing was extracted to disk or written. File contents are not scanned for malware; ok does not mean safe. For controlled extraction use unpackvet extract.)
+(check vetted structure and nested archives read-only; tar.gz/tar.bz2 streams pass through memory only, nothing was extracted to disk or written. File contents are not scanned for malware; ok does not mean safe. For controlled extraction use unpackvet extract.)
 $ echo $?
 1
 ```
@@ -319,7 +354,7 @@ unpackvet check examples/evil.zip --json --lang en
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -333,6 +368,10 @@ unpackvet check examples/evil.zip --json --lang en
   "fail_on": "high",
   "policy": "default",
   "nested": {"checked": 1, "unchecked": 0},
+  "verify_data": null,
+  "content_scan": {"requested": false, "status": "not_requested",
+                   "scanners": [], "entries_scanned": 0,
+                   "entries_not_scanned": 0, "matches": 0, "note": ""},
   "findings": [
     {"severity": "critical", "code": "PATH_TRAVERSAL", "entry": "../../evil.txt",
      "message": "the entry name contains ../ and may write outside the folder you chose (Zip-Slip)",
@@ -353,31 +392,36 @@ unpackvet check examples/evil.zip --json --lang en
 Field notes:
 
 - `format`: `"zip"`, `"tar"`, `"tar.gz"` (`.tar.gz`/`.tgz`),
-  `"gzip"` (single-file gzip), `"unsupported"` (recognised but
-  unsupported format, exit `2`), or `"unknown"` (usage/parse error,
-  exit `2`, with an extra `error` field).
+  `"tar.bz2"` (`.tar.bz2`/`.tbz2`), `"gzip"` / `"bzip2"`
+  (single-file), `"unsupported"` (recognised but unsupported
+  format, exit `2`), or `"unknown"` (usage/parse error, exit `2`,
+  with an extra `error` field).
 - `verdict`: `"block"` (any finding at or above `fail_on`), `"warn"`
   (none at or above `fail_on`, but some `warn` or worse), or `"ok"`
   (otherwise). Note that `verdict: "block"` also appears with exit
   code `2` for unsupported formats and parse errors — always branch
   on the exit code first.
 - `status`: `"no_structural_findings"` (no structural findings — not
-  the same as safe), `"structural_findings_present"`, or
+  the same as safe), `"structural_findings_present"`,
+  `"content_findings_present"` (only external-scan findings), or
   `"not_checked"` (unsupported format or usage/parse error; nothing
   was checked).
 - `coverage`: what was actually checked, so `ok` cannot be misread
   as "safe": `structure`/`contents`/`crc`/`nested_archives`/`sizes`,
   with values such as `checked`, `not_checked`, `outer_only`
-  (single-file gzip structure), `declared_only` (ZIP/TAR sizes are
-  declared values), `measured_stream` (gzip/tar.gz sizes measured
-  from the decompressed stream), `partial`/`measured_partial` (a
-  proven bomb ratio or the 4 GiB cap stopped the stream early;
-  `crc` is then `not_checked`), `not_applicable` (TAR has no CRC),
-  `none` (not checked). `nested_archives` is `checked` when every
-  nested archive was recursively vetted (or none was present),
-  `partial` when some inner archive was over the recursion limits
-  or unreadable, `not_checked` with `--no-nested`. File contents
-  are always `not_checked` (no malware scanning).
+  (single-file gzip/bzip2 structure), `declared_only` (ZIP/TAR
+  sizes are declared values), `measured_stream` (compressed-TAR
+  sizes measured from the decompressed stream),
+  `partial`/`measured_partial` (a proven bomb ratio or the 4 GiB
+  cap stopped the stream early; `crc` is then `not_checked`),
+  `not_applicable` (TAR has no CRC), `none` (not checked).
+  `nested_archives` is `checked` when every nested archive was
+  recursively vetted (or none was present), `partial` when some
+  inner archive was over the recursion limits or unreadable,
+  `not_checked` with `--no-nested`. `contents` is `not_checked`
+  by default (no malware scanning), `scanned_external` only when
+  a requested external scan covered every entry, and `partial`
+  when some entries were not scanned or the scanner errored.
 - `fail_on`: the gate threshold used for this report (`--fail-on`,
   default `"high"`). `policy`: the preset used (default
   `"default"`).
@@ -386,6 +430,13 @@ Field notes:
   archive; inner findings carry `outer!inner` entry paths).
 - `nested`: `{"checked": N, "unchecked": M}` nested-archive
   recursion counts.
+- `content_scan`: external-scan accounting, always present:
+  `requested`, `status` (`not_requested`/`completed`/`partial`/
+  `unavailable`/`error`/`not_scanned`), `scanners`,
+  `entries_scanned`, `entries_not_scanned`, `matches`, and a
+  human `note`. `completed` means every entry (nested inners
+  separately) was handed to the external scanner — it is not a
+  guarantee of safety.
 - `findings[].preview`: optional; for `ENCODING_LEGACY` it holds the
   filename decoded with the guessed legacy encoding
   (GBK/Big5/Shift_JIS/EUC-KR, named in `message`) — the same string
@@ -419,8 +470,13 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 | `ENCRYPTED`                | high     | Entry is encrypted, so its contents cannot be verified before extraction.       |
 | `DOUBLE_EXTENSION`         | high     | Name disguises its real type, e.g. `invoice.pdf.exe` or `photo.jpg.scr`.        |
 | `CASE_COLLISION`           | high     | Two entries differ only by case (`Readme.md` vs `README.md`) — they collide on case-insensitive filesystems. |
-| `UNSUPPORTED_FORMAT`       | high, exit `2` | bzip2/xz/zstd-compressed TAR, RAR, 7z etc. — explicitly reported, never pretended checked. |
-| `GZIP_INNER_UNKNOWN`       | warn     | Single-file gzip with unknown inner type: the whole stream was verified and its size measured, but only the outer layer was checked; inner contents were not checked. |
+| `UNSUPPORTED_FORMAT`       | high, exit `2` | xz/zstd-compressed TAR, RAR, 7z etc. — explicitly reported, never pretended checked. |
+| `GZIP_INNER_UNKNOWN` / `BZIP2_INNER_UNKNOWN` | warn | Single-file gzip/bzip2 with unknown inner type: the whole stream was verified and its size measured, but only the outer layer was checked; inner contents were not checked. |
+| `MALWARE_DETECTED` | critical (`--content-scan`) | External ClamAV flags the entry contents as malware (signature in message). |
+| `YARA_MATCH` | high (`--content-scan`) | An external YARA rule matches the entry contents (rule name in message); a match is not automatically malware. |
+| `CONTENT_NOT_SCANNED` | high (`--content-scan`) | Entry/inner contents were not scanned (encrypted, over scan caps, nested inner not separately scanned, unreadable). Not scanned ≠ clean; blocks. |
+| `CONTENT_SCAN_ERROR` | high (`--content-scan`) | External scanner errored or timed out; results incomplete, coverage `partial`. |
+| `CONTENT_SCAN_UNAVAILABLE` | critical, exit `2` (`--content-scan`) | Requested scanner or YARA rules unavailable; contents were not scanned — never reported clean. |
 | `LONG_PATH`                | warn     | Path over 260 chars or a segment over 255; Windows extraction may fail.          |
 | `EXECUTABLE`               | warn     | Entry is an executable/script type (`.exe`, `.bat`, `.sh`, …) — worth a look, not proof of harm. |
 | `NESTED_ARCHIVE`           | info if recursively checked, warn if not | Entry is itself an archive. By default it is vetted recursively and inner findings merge as `outer!inner` paths; `info` means checked (see the merged findings), `warn` means unreadable/unsupported/encrypted or `--no-nested`. |
@@ -439,23 +495,25 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 
 ## Limitations (read this before trusting a verdict)
 
-- **gzip/tar.gz: in-memory streaming decompression, for the check
-  only.** A hand-written inflate runs in memory (never to disk, no
-  files written), verifying each gzip member's CRC32/ISIZE/FHCRC;
-  trailing garbage or a glued-on second archive (non-zero data
-  after the TAR end-of-archive marker) is refused (exit `2`); the
-  decompressed stream has a 4 GiB safety cap, past which a
-  `critical` `BOMB_RATIO` is reported. `.tar.gz`/`.tgz` entries get
-  the full TAR checks; a file named `.tar.gz` (or with FNAME `.tar`)
-  whose inner content is not tar is a parse error (exit `2`).
-  Single-file gzip uses the measured decompressed size (the ISIZE
-  declaration is no longer trusted as the size; a forged ISIZE is
-  now a parse error, exit `2`); an inner archive is checked
-  recursively, other inner contents are not checked, and an
-  unknown inner type is flagged `GZIP_INNER_UNKNOWN` (warn).
-  bzip2/xz/zstd TAR, RAR and 7z remain unsupported
-  (`UNSUPPORTED_FORMAT`, exit `2`), including as nested archives
-  (reported unchecked, never passed).
+- **gzip/bzip2 compressed TAR: in-memory streaming decompression,
+  for the check only.** Hand-written inflate/bzip2 decoders run in
+  memory (never to disk, no files written by default), verifying
+  stream CRCs (gzip CRC32/ISIZE/FHCRC per member; bzip2 block CRC
+  + combined CRC); trailing garbage or a glued-on second archive
+  (non-zero data after the TAR end-of-archive marker) is refused
+  (exit `2`), concatenated streams decode in sequence, legacy
+  randomised bzip2 blocks are refused, and the decompressed
+  stream has a 4 GiB safety cap past which a `critical`
+  `BOMB_RATIO` is reported. `.tar.gz`/`.tar.bz2` entries get the
+  full TAR checks; a file named as compressed TAR whose inner
+  content is not tar is a parse error (exit `2`). Single-file
+  gzip/bzip2 uses the measured decompressed size; an inner
+  archive is checked recursively, other inner contents are not
+  checked, and an unknown inner type is flagged
+  `GZIP_INNER_UNKNOWN`/`BZIP2_INNER_UNKNOWN` (warn). xz/zstd TAR,
+  RAR and 7z remain unsupported (`UNSUPPORTED_FORMAT`, exit `2`),
+  including as nested archives (reported unchecked, never
+  passed).
 - **ZIP checking reads the central directory by default;
   `--verify-data` verifies the bytes.** In default `check`, top-level
   ZIP entry sizes/ratios are the *declared* directory values and
@@ -467,7 +525,8 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
   mode) every entry's local header is checked against the central
   directory and its data is actually decompressed (stored/deflate,
   streamed, never written or stored) to verify size and CRC32;
-  TAR/tar.gz/gzip record real bytes read/decompressed. The report's
+  TAR/compressed-TAR/single-file streams record real bytes
+  read/decompressed. The report's
   `coverage` (`crc: "checked"/"partial"`,
   `sizes: "measured"/"measured_partial"`) and `verify_data`
   (verified/unverified counts, real bytes) state exactly what was
@@ -479,13 +538,18 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
   within the limits. Nested-archive detection inside ZIP/TAR is
   by entry-name extension plus content-magic confirmation; an
   archive disguised under a non-archive name is not recursed into
-  (single-file gzip inners are sniffed by magic).
-- **ok ≠ safe, extracted ≠ safe.** No structural findings says
-  nothing about file contents, malware, or the sender's intent.
-  `extract` guarantees structural/limit safety only; it does not
-  scan contents (no ClamAV/YARA yet), restore timestamps/ownership,
-  or support ZIP methods beyond stored/deflate or encrypted
-  entries.
+  (single-file gzip/bzip2 inners are sniffed by magic).
+- **ok ≠ safe, extracted ≠ safe, scanned ≠ safe.** No structural
+  findings says nothing about file contents, malware, or the
+  sender's intent. `extract` guarantees structural/limit safety
+  only; content scanning happens only via explicit
+  `--content-scan` delegation to external ClamAV/YARA (whose
+  databases/rules and verdicts are theirs — unpackvet does not
+  update them, and a clean scan is not a safety guarantee; scan
+  caps are 256 MiB per entry / 512 MiB total, over-cap entries
+  block as not scanned). Timestamps/ownership are not restored;
+  ZIP methods beyond stored/deflate and encrypted entries are not
+  supported for extraction or scanning.
 - **Hard limits:** archives over 2 GiB, over 1,000,000 entries, or
   with a filename/link target over 64 KiB are refused (exit `2`).
   Multi-disk (split) ZIPs are not supported.
@@ -541,13 +605,13 @@ Pre-commit hook (vet archives before commit): [docs/pre-commit.md](docs/pre-comm
 
 ## Roadmap
 
-- Later, if there is demand: content-scanning hooks (ClamAV/YARA)
-  for `extract`, and possibly more formats (bzip2/xz/zstd-compressed
+- Later, if there is demand: more formats (xz/zstd-compressed
   TAR, RAR, 7z are currently unsupported and reported as
-  `UNSUPPORTED_FORMAT`, never pretended checked). Recursive nested
-  checking and controlled extraction landed in v0.3.0; the MCP
-  server mode in v0.1.3 ([docs/mcp.md](docs/mcp.md)); full
-  `.tar.gz` vetting and `--fail-on` in v0.1.8.
+  `UNSUPPORTED_FORMAT`, never pretended checked). bzip2 and
+  optional ClamAV/YARA content-scan integration landed in v0.5.0;
+  recursive nested checking and controlled extraction in v0.3.0;
+  the MCP server mode in v0.1.3 ([docs/mcp.md](docs/mcp.md));
+  full `.tar.gz` vetting and `--fail-on` in v0.1.8.
 
 ## Series
 

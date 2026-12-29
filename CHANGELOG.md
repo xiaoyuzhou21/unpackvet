@@ -10,6 +10,51 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-29
+
+### Added
+
+- **bzip2 support: `.tar.bz2`/`.tbz2` and single-file `.bz2`** in
+  `check`, `extract` and nested-archive recursion. Hand-written
+  zero-dependency bzip2 decoder (same supply-chain reasoning as
+  the inflate decoder): block CRC + combined stream CRC verified,
+  concatenated streams decoded in sequence, trailing garbage and
+  legacy randomised blocks refused, 4 GiB decompressed-stream cap
+  and bomb-ratio early stop with honest partial coverage, exactly
+  like tar.gz. New format values `tar.bz2`/`bzip2`, new warn code
+  `BZIP2_INNER_UNKNOWN` (single-file bzip2, inner type unknown).
+  xz/zstd-compressed TAR, RAR and 7z remain unsupported
+  (`UNSUPPORTED_FORMAT`, exit 2).
+- **Optional external content scanning: `--content-scan
+  clamav|yara|both`** on `check` and `extract` (off by default;
+  unpackvet itself is not antivirus). Entry contents (nested
+  inners scanned separately) are written to a private temp
+  directory (0700, generated names, deleted after scanning — the
+  one documented exception to check's no-write rule) and handed
+  to external `clamscan`/`yara` (`--yara-rules` required for
+  YARA; `--clamscan-path`/`--yara-path`/`--scan-timeout`
+  supported). Honest gate semantics: missing scanner or rules is
+  `CONTENT_SCAN_UNAVAILABLE` (critical, exit 2, never
+  pretend-clean); encrypted/over-cap (256 MiB per entry, 512 MiB
+  total)/inner-not-separately-scanned entries are
+  `CONTENT_NOT_SCANNED` (high, blocks); scanner errors/timeouts
+  are `CONTENT_SCAN_ERROR` (high); matches are
+  `MALWARE_DETECTED` (critical, ClamAV) / `YARA_MATCH` (high).
+  JSON gains always-present `content_scan` accounting
+  (requested/status/scanners/entries_scanned/
+  entries_not_scanned/matches/note), `coverage.contents` becomes
+  `scanned_external` only when every entry was scanned (else
+  `partial`), `status` gains `content_findings_present`, SARIF
+  gains the new rules, and `extract` refuses on any incomplete
+  scan or match before writing anything. MCP never scans.
+  Integration is tested with fake scanner scripts; real
+  ClamAV/YARA were not available on the development machine, so
+  real-scanner behaviour is not claimed as verified.
+- GitHub Action gains `content-scan`/`yara-rules` inputs;
+  pre-commit hook now matches `.bz2`/`.tbz2`; examples gain
+  `normal.tar.bz2` and `sample.txt.bz2`.
+
+
 ## [0.4.1] — 2026-12-29
 
 ### Added

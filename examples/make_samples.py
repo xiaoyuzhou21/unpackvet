@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import binascii
+import bz2
 import io
 import struct
 import tarfile
@@ -218,6 +219,28 @@ def make_link_tar() -> Path:
     return path
 
 
+def make_normal_tar_bz2() -> Path:
+    """⑥ normal.tar.bz2：正常 tar.bz2，应零 findings。"""
+    path = OUT_DIR / "normal.tar.bz2"
+    with tarfile.open(path, "w:bz2", format=tarfile.PAX_FORMAT) as tf:
+        data = "tar.bz2 样例：内存流式解压体检，块 CRC 全校验。\n".encode("utf-8")
+        info = tarfile.TarInfo(name="说明.txt")
+        info.size = len(data)
+        info.mtime = TAR_MTIME
+        info.mode = 0o644
+        info.uid = info.gid = 0
+        info.uname = info.gname = ""
+        tf.addfile(info, io.BytesIO(data))
+    return path
+
+
+def make_sample_bz2() -> Path:
+    """⑦ sample.txt.bz2：单文件 bzip2，外层体检。"""
+    path = OUT_DIR / "sample.txt.bz2"
+    path.write_bytes(bz2.compress(b"single-file bzip2 sample\n" * 10, 9))
+    return path
+
+
 # (生成函数, 预期 findings, 预期 unpackvet 退出码)
 SAMPLES = [
     (
@@ -250,6 +273,16 @@ SAMPLES = [
             "压缩比约千倍量级，应提示炸弹风险（具体阈值以 unpackvet 规则为准）"
         ],
         1,
+    ),
+    (
+        make_normal_tar_bz2,
+        ["无 findings：tar.bz2 全量体检（流式解压、块 CRC+组合 CRC 校验）"],
+        0,
+    ),
+    (
+        make_sample_bz2,
+        ["无 findings：单文件 bzip2 外层体检（整流校验、实测大小）"],
+        0,
     ),
     (
         make_link_tar,

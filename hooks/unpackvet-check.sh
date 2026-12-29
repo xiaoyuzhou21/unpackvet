@@ -6,8 +6,8 @@
 # pre-commit 顺序是 entry + 配置 args + 文件名；args 原样转发
 # （如 --max-ratio 50 / --fail-on warn / --lang zh）。
 # pre-commit passes entry + configured args + filenames; args are forwarded verbatim.
-# .tar.gz/.tgz 自 v0.1.8 起全量体检（内存流式解压，不落盘），不再跳过。
-# .tar.gz/.tgz are fully vetted since v0.1.8 (in-memory streaming, never to disk).
+# .tar.gz/.tgz/.tar.bz2/.tbz2 全量体检（内存流式解压，不落盘），不再跳过。
+# .tar.gz/.tgz/.tar.bz2/.tbz2 are fully vetted (in-memory streaming, never to disk).
 set -u
 if ! command -v unpackvet >/dev/null 2>&1; then
   echo "unpackvet-check: unpackvet 不在 PATH 上 / unpackvet not found on PATH" >&2

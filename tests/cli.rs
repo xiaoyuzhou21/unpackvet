@@ -2355,3 +2355,438 @@ fn budget_limits_block_with_finding() {
     assert_eq!(code, 1, "{stdout}");
     assert!(stdout.contains("BUDGET_EXCEEDED"), "{stdout}");
 }
+
+// ---------------------------------------------------------------------------
+// bzip2 / tar.bz2（样本由 Python bz2/tarfile 独立编码器生成后内嵌）
+// ---------------------------------------------------------------------------
+
+const NORMAL_TAR_BZ2: &[u8] = &[
+    66, 90, 104, 57, 49, 65, 89, 38, 83, 89, 141, 103, 205, 183, 0, 0, 181, 91, 160, 206, 144, 64,
+    1, 255, 128, 16, 128, 102, 101, 158, 192, 32, 0, 40, 8, 32, 0, 149, 4, 168, 76, 154, 3, 64, 50,
+    0, 0, 34, 149, 52, 105, 233, 13, 52, 6, 131, 76, 141, 30, 83, 35, 97, 66, 8, 148, 42, 198, 144,
+    68, 186, 236, 141, 4, 130, 13, 164, 138, 196, 72, 3, 186, 32, 81, 186, 146, 215, 12, 4, 48, 72,
+    32, 124, 34, 16, 62, 246, 22, 225, 115, 150, 145, 131, 218, 46, 18, 138, 72, 117, 49, 193, 18,
+    117, 34, 98, 123, 68, 165, 59, 95, 34, 195, 5, 10, 242, 168, 158, 103, 223, 83, 44, 68, 161,
+    69, 73, 148, 51, 232, 94, 40, 127, 23, 114, 69, 56, 80, 144, 141, 103, 205, 183,
+];
+const EVIL_TAR_BZ2: &[u8] = &[
+    66, 90, 104, 57, 49, 65, 89, 38, 83, 89, 114, 223, 113, 181, 0, 0, 100, 123, 128, 201, 128, 1,
+    0, 64, 1, 245, 128, 2, 4, 110, 45, 95, 192, 8, 8, 32, 0, 116, 18, 74, 100, 105, 15, 80, 244,
+    154, 48, 9, 158, 168, 18, 81, 52, 0, 13, 0, 26, 3, 232, 101, 173, 67, 132, 3, 61, 108, 137, 33,
+    15, 116, 7, 197, 64, 95, 90, 144, 148, 38, 96, 144, 52, 6, 94, 41, 173, 245, 103, 124, 144,
+    164, 78, 160, 70, 24, 196, 71, 120, 252, 105, 83, 18, 206, 144, 106, 198, 130, 48, 55, 103,
+    204, 127, 92, 113, 107, 87, 245, 56, 251, 176, 249, 62, 80, 143, 234, 76, 72, 63, 139, 185, 34,
+    156, 40, 72, 57, 111, 184, 218, 128,
+];
+const BOMB_TAR_BZ2: &[u8] = &[
+    66, 90, 104, 57, 49, 65, 89, 38, 83, 89, 210, 116, 108, 110, 1, 129, 174, 219, 136, 200, 128,
+    64, 1, 101, 128, 0, 32, 112, 161, 30, 0, 0, 16, 0, 8, 32, 0, 117, 9, 20, 210, 13, 6, 129, 234,
+    1, 74, 164, 98, 50, 0, 30, 167, 157, 113, 80, 160, 44, 184, 146, 40, 11, 111, 121, 107, 114,
+    211, 68, 132, 128, 1, 48, 125, 90, 5, 12, 69, 233, 187, 80, 217, 114, 213, 138, 187, 208, 159,
+    185, 153, 28, 227, 24, 216, 69, 1, 127, 23, 114, 69, 56, 80, 144, 210, 116, 108, 110,
+];
+const NOTE_BZ2: &[u8] = &[
+    66, 90, 104, 57, 49, 65, 89, 38, 83, 89, 7, 182, 158, 243, 0, 0, 59, 209, 128, 0, 16, 64, 0,
+    34, 17, 142, 0, 32, 0, 80, 128, 24, 5, 42, 154, 104, 61, 59, 39, 228, 217, 54, 77, 19, 100,
+    209, 61, 38, 19, 9, 132, 194, 112, 93, 201, 20, 225, 66, 64, 30, 218, 123, 204,
+];
+const MYSTERY_BZ2: &[u8] = &[
+    66, 90, 104, 49, 49, 65, 89, 38, 83, 89, 94, 139, 233, 62, 0, 0, 0, 8, 32, 0, 0, 144, 0, 32, 0,
+    33, 0, 130, 131, 23, 114, 69, 56, 80, 144, 94, 139, 233, 62,
+];
+const NESTED_TAR_BZ2: &[u8] = &[
+    66, 90, 104, 57, 49, 65, 89, 38, 83, 89, 149, 0, 40, 16, 0, 0, 153, 255, 242, 255, 132, 5, 0,
+    64, 9, 239, 144, 0, 24, 64, 130, 98, 33, 94, 208, 72, 4, 0, 2, 0, 8, 0, 4, 8, 8, 32, 0, 146,
+    136, 64, 128, 0, 0, 13, 0, 3, 64, 73, 33, 2, 3, 77, 26, 105, 161, 160, 0, 52, 61, 73, 92, 234,
+    10, 29, 198, 152, 179, 2, 12, 179, 18, 3, 26, 157, 51, 0, 9, 236, 141, 44, 185, 217, 144, 178,
+    172, 83, 204, 129, 30, 175, 28, 23, 49, 9, 7, 230, 161, 239, 173, 210, 168, 87, 93, 228, 2,
+    210, 148, 197, 179, 138, 12, 33, 37, 16, 180, 204, 221, 33, 206, 100, 92, 98, 194, 9, 30, 190,
+    229, 10, 2, 23, 145, 204, 61, 244, 195, 216, 7, 93, 138, 156, 81, 40, 5, 120, 99, 79, 233, 244,
+    137, 18, 168, 140, 36, 31, 197, 220, 145, 78, 20, 36, 37, 64, 10, 4, 0,
+];
+
+#[test]
+fn tar_bz2_checked_like_tar_gz() {
+    let (code, stdout, _) = run_unpackvet("normal.tar.bz2", NORMAL_TAR_BZ2, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"format\":\"tar.bz2\""), "{stdout}");
+    assert!(stdout.contains("\"entries\":2"), "{stdout}");
+    assert!(stdout.contains("\"crc\":\"checked\""), "{stdout}");
+    assert!(stdout.contains("\"sizes\":\"measured_stream\""), "{stdout}");
+    assert!(stdout.contains("\"contents\":\"not_checked\""), "{stdout}");
+    assert!(
+        stdout.contains("\"content_scan\":{\"requested\":false,\"status\":\"not_requested\""),
+        "{stdout}"
+    );
+    // Traversal + symlink escape inside tar.bz2 block.
+    let (code, stdout, _) = run_unpackvet("evil.tar.bz2", EVIL_TAR_BZ2, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("PATH_TRAVERSAL"), "{stdout}");
+    assert!(stdout.contains("SYMLINK"), "{stdout}");
+    // Bomb ratio: early stop, partial coverage, never ok.
+    let (code, stdout, _) = run_unpackvet("bomb.tar.bz2", BOMB_TAR_BZ2, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("BOMB_RATIO"), "{stdout}");
+    assert!(stdout.contains("\"structure\":\"partial\""), "{stdout}");
+    assert!(stdout.contains("\"crc\":\"not_checked\""), "{stdout}");
+    // Nested archive inside tar.bz2 recursed.
+    let (code, stdout, _) = run_unpackvet("nested.tar.bz2", NESTED_TAR_BZ2, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("inner.zip!../inner.txt"), "{stdout}");
+    // verify-data records real stream bytes.
+    let (code, stdout, _) = run_unpackvet(
+        "normal.tar.bz2",
+        NORMAL_TAR_BZ2,
+        &["--json", "--verify-data"],
+    );
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"entries_verified\":2"), "{stdout}");
+}
+
+#[test]
+fn single_file_bzip2_outer_only_and_corruption() {
+    let (code, stdout, _) = run_unpackvet("note.txt.bz2", NOTE_BZ2, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"format\":\"bzip2\""), "{stdout}");
+    assert!(stdout.contains("\"structure\":\"outer_only\""), "{stdout}");
+    assert!(stdout.contains("\"total_uncompressed\":240"), "{stdout}");
+    // Unknown inner type warns, contents not checked.
+    let (code, stdout, _) = run_unpackvet("mystery.bz2", MYSTERY_BZ2, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("BZIP2_INNER_UNKNOWN"), "{stdout}");
+    assert!(stdout.contains("\"verdict\":\"warn\""), "{stdout}");
+    // Corrupt payload and trailing garbage are exit 2, never ok.
+    let mut corrupt = NOTE_BZ2.to_vec();
+    let mid = corrupt.len() / 2;
+    corrupt[mid] ^= 0xFF;
+    let (code, stdout, _) = run_unpackvet("note.txt.bz2", &corrupt, &["--json"]);
+    assert_eq!(code, 2, "{stdout}");
+    assert!(stdout.contains("\"status\":\"not_checked\""), "{stdout}");
+    let mut trailing = NOTE_BZ2.to_vec();
+    trailing.extend_from_slice(b"junk");
+    let (code, _, _) = run_unpackvet("note.txt.bz2", &trailing, &["--json"]);
+    assert_eq!(code, 2);
+    // Named .tar.bz2 but not bzip2 content: explicit unsupported.
+    let (code, stdout, _) = run_unpackvet("fake.tar.bz2", b"not bzip2 at all......", &["--json"]);
+    assert_eq!(code, 2, "{stdout}");
+    assert!(stdout.contains("UNSUPPORTED_FORMAT"), "{stdout}");
+    // Concatenated streams decode in sequence.
+    let mut concat = NOTE_BZ2.to_vec();
+    concat.extend_from_slice(NOTE_BZ2);
+    let (code, stdout, _) = run_unpackvet("note.txt.bz2", &concat, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"total_uncompressed\":480"), "{stdout}");
+}
+
+#[test]
+fn extract_tar_bz2_and_single_bzip2() {
+    let (code, stdout, _, dir, dest) = run_extract(
+        "normal.tar.bz2",
+        NORMAL_TAR_BZ2,
+        &["--policy", "strict", "--json"],
+    );
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"format\":\"tar.bz2\""), "{stdout}");
+    assert_eq!(fs::read(dest.join("hello.txt")).unwrap(), b"hello world\n");
+    let _ = fs::remove_dir_all(&dir);
+    // Evil tar.bz2 refused, destination not created.
+    let (code, stdout, _, dir, dest) = run_extract("evil.tar.bz2", EVIL_TAR_BZ2, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!dest.exists());
+    let _ = fs::remove_dir_all(&dir);
+    // Single-file bzip2 extracts to the stem name.
+    let (code, stdout, _, dir, dest) = run_extract("note.txt.bz2", NOTE_BZ2, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert_eq!(fs::read(dest.join("note.txt")).unwrap().len(), 240);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// 内容扫描联动（假扫描器脚本集成测试；本机无 ClamAV/YARA，未真机验证）
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+fn fake_scanner(dir: &std::path::Path, name: &str, body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    fs::write(&path, body).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+#[cfg(unix)]
+const FAKE_CLAMSCAN: &str = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'ClamAV 1.0.0-fake'; exit 0; fi\nfor last; do :; done\nfound=0\nfor f in \"$last\"/*; do if grep -q EVILMARKER \"$f\" 2>/dev/null; then echo \"$f: Fake.Test.Signature FOUND\"; found=1; fi; done\nexit $found\n";
+
+#[cfg(unix)]
+const FAKE_YARA: &str = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '4.5.0-fake'; exit 0; fi\nfor last; do :; done\nfor f in \"$last\"/*; do if grep -q YARAMARKER \"$f\" 2>/dev/null; then echo \"FakeRule $f\"; fi; done\nexit 0\n";
+
+#[cfg(unix)]
+#[test]
+fn content_scan_fake_clamav_yara_gate() {
+    let dir = test_dir();
+    let clam = fake_scanner(&dir, "fake-clamscan.sh", FAKE_CLAMSCAN);
+    let yara = fake_scanner(&dir, "fake-yara.sh", FAKE_YARA);
+    let rules = dir.join("rules.yar");
+    fs::write(&rules, "rule FakeRule { condition: true }\n").unwrap();
+    let rules = rules.to_string_lossy().into_owned();
+
+    let scan_zip = build_zip(&[
+        z("clean.txt", b"hello"),
+        z("bad.txt", b"xx EVILMARKER yy"),
+        z("y.txt", b"zz YARAMARKER"),
+    ]);
+    // ClamAV match: critical, blocks, coverage scanned_external.
+    let (code, stdout, _) = run_unpackvet(
+        "scan.zip",
+        &scan_zip,
+        &[
+            "--json",
+            "--content-scan",
+            "clamav",
+            "--clamscan-path",
+            &clam,
+        ],
+    );
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("MALWARE_DETECTED"), "{stdout}");
+    assert!(
+        stdout.contains("\"contents\":\"scanned_external\""),
+        "{stdout}"
+    );
+    assert!(stdout.contains("\"status\":\"completed\""), "{stdout}");
+    assert!(stdout.contains("\"matches\":1"), "{stdout}");
+    assert!(
+        stdout.contains("\"status\":\"content_findings_present\""),
+        "{stdout}"
+    );
+    // YARA match: high, blocks at default fail-on.
+    let (code, stdout, _) = run_unpackvet(
+        "scan.zip",
+        &scan_zip,
+        &[
+            "--json",
+            "--content-scan",
+            "yara",
+            "--yara-rules",
+            &rules,
+            "--yara-path",
+            &yara,
+        ],
+    );
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("YARA_MATCH"), "{stdout}");
+    // Both scanners, clean archive: ok with scanned_external.
+    let clean = build_zip(&[z("a.txt", b"hello"), z("b.txt", b"world")]);
+    let (code, stdout, _) = run_unpackvet(
+        "clean.zip",
+        &clean,
+        &[
+            "--json",
+            "--content-scan",
+            "both",
+            "--clamscan-path",
+            &clam,
+            "--yara-rules",
+            &rules,
+            "--yara-path",
+            &yara,
+        ],
+    );
+    assert_eq!(code, 0, "{stdout}");
+    assert!(
+        stdout.contains("\"contents\":\"scanned_external\""),
+        "{stdout}"
+    );
+    assert!(stdout.contains("\"entries_scanned\":2"), "{stdout}");
+    // SARIF carries the scan codes and content_scan properties.
+    let (code, stdout, _) = run_unpackvet(
+        "scan.zip",
+        &scan_zip,
+        &[
+            "--sarif",
+            "--content-scan",
+            "clamav",
+            "--clamscan-path",
+            &clam,
+        ],
+    );
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("MALWARE_DETECTED"), "{stdout}");
+    assert!(stdout.contains("\"content_scan\""), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn content_scan_unavailable_and_incomplete_never_clean() {
+    let clean = build_zip(&[z("a.txt", b"hello")]);
+    // Missing scanner binary: unavailable, exit 2, not clean.
+    let (code, stdout, _) = run_unpackvet(
+        "clean.zip",
+        &clean,
+        &[
+            "--json",
+            "--content-scan",
+            "clamav",
+            "--clamscan-path",
+            "/nonexistent/clamscan",
+        ],
+    );
+    assert_eq!(code, 2, "{stdout}");
+    assert!(stdout.contains("CONTENT_SCAN_UNAVAILABLE"), "{stdout}");
+    assert!(stdout.contains("\"status\":\"unavailable\""), "{stdout}");
+    assert!(stdout.contains("\"contents\":\"not_checked\""), "{stdout}");
+    assert!(!stdout.contains("\"verdict\":\"ok\""), "{stdout}");
+    // Missing YARA rules file: unavailable, exit 2.
+    let dir = test_dir();
+    let yara = fake_scanner(&dir, "fake-yara.sh", FAKE_YARA);
+    let (code, stdout, _) = run_unpackvet(
+        "clean.zip",
+        &clean,
+        &[
+            "--json",
+            "--content-scan",
+            "yara",
+            "--yara-rules",
+            "/nonexistent/rules.yar",
+            "--yara-path",
+            &yara,
+        ],
+    );
+    assert_eq!(code, 2, "{stdout}");
+    assert!(stdout.contains("CONTENT_SCAN_UNAVAILABLE"), "{stdout}");
+    // Scanner error exit: partial coverage, blocks, never ok.
+    let err_clam = fake_scanner(
+        &dir,
+        "fake-clamscan-err.sh",
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo fake; exit 0; fi\necho broken >&2\nexit 2\n",
+    );
+    let (code, stdout, _) = run_unpackvet(
+        "clean.zip",
+        &clean,
+        &[
+            "--json",
+            "--content-scan",
+            "clamav",
+            "--clamscan-path",
+            &err_clam,
+        ],
+    );
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("CONTENT_SCAN_ERROR"), "{stdout}");
+    assert!(stdout.contains("\"contents\":\"partial\""), "{stdout}");
+    // Encrypted entry cannot be scanned: CONTENT_NOT_SCANNED blocks.
+    let clam = fake_scanner(&dir, "fake-clamscan.sh", FAKE_CLAMSCAN);
+    let mut enc = z("secret.txt", b"hidden");
+    enc.flags |= 0x0001;
+    let bytes = build_zip(&[z("a.txt", b"hello"), enc]);
+    let (code, stdout, _) = run_unpackvet(
+        "enc.zip",
+        &bytes,
+        &[
+            "--json",
+            "--content-scan",
+            "clamav",
+            "--clamscan-path",
+            &clam,
+        ],
+    );
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("CONTENT_NOT_SCANNED"), "{stdout}");
+    assert!(stdout.contains("\"entries_not_scanned\":1"), "{stdout}");
+    assert!(stdout.contains("\"contents\":\"partial\""), "{stdout}");
+    // Usage errors: yara without rules, scan flags without scan.
+    let (code, _, _) = run_unpackvet("clean.zip", &clean, &["--content-scan", "yara"]);
+    assert_eq!(code, 2);
+    let (code, _, _) = run_unpackvet("clean.zip", &clean, &["--yara-rules", "x.yar"]);
+    assert_eq!(code, 2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn content_scan_nested_and_extract_gate() {
+    let dir = test_dir();
+    let clam = fake_scanner(&dir, "fake-clamscan.sh", FAKE_CLAMSCAN);
+    // Marker inside a nested zip is found via recursive scanning.
+    let inner = build_zip(&[z("inner-bad.txt", b"EVILMARKER")]);
+    let outer = build_zip(&[z("outer.txt", b"clean"), z("inner.zip", &inner)]);
+    let (code, stdout, _) = run_unpackvet(
+        "nested.zip",
+        &outer,
+        &[
+            "--json",
+            "--content-scan",
+            "clamav",
+            "--clamscan-path",
+            &clam,
+        ],
+    );
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("inner.zip!inner-bad.txt"), "{stdout}");
+    // --no-nested: inner contents not separately scanned -> partial.
+    let (code, stdout, _) = run_unpackvet(
+        "nested.zip",
+        &outer,
+        &[
+            "--json",
+            "--no-nested",
+            "--content-scan",
+            "clamav",
+            "--clamscan-path",
+            &clam,
+        ],
+    );
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("CONTENT_NOT_SCANNED"), "{stdout}");
+    assert!(stdout.contains("\"contents\":\"partial\""), "{stdout}");
+    // Extract refuses on match, destination not created.
+    let scan_zip = build_zip(&[z("bad.txt", b"EVILMARKER")]);
+    let (code, stdout, _, dir2, dest) = run_extract(
+        "scan.zip",
+        &scan_zip,
+        &[
+            "--json",
+            "--content-scan",
+            "clamav",
+            "--clamscan-path",
+            &clam,
+        ],
+    );
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("\"status\":\"refused\""), "{stdout}");
+    assert!(!dest.exists());
+    let _ = fs::remove_dir_all(&dir2);
+    // Extract with clean scan proceeds; unavailable scan fails (2).
+    let clean = build_zip(&[z("a.txt", b"hello")]);
+    let (code, stdout, _, dir2, dest) = run_extract(
+        "clean.zip",
+        &clean,
+        &[
+            "--json",
+            "--content-scan",
+            "clamav",
+            "--clamscan-path",
+            &clam,
+        ],
+    );
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"status\":\"completed\""), "{stdout}");
+    assert!(dest.join("a.txt").exists());
+    let _ = fs::remove_dir_all(&dir2);
+    let (code, stdout, _, dir2, dest) = run_extract(
+        "clean.zip",
+        &clean,
+        &[
+            "--json",
+            "--content-scan",
+            "clamav",
+            "--clamscan-path",
+            "/nonexistent/clamscan",
+        ],
+    );
+    assert_eq!(code, 2, "{stdout}");
+    assert!(!dest.exists());
+    let _ = fs::remove_dir_all(&dir2);
+    let _ = fs::remove_dir_all(&dir);
+}

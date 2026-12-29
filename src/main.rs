@@ -1,6 +1,6 @@
 //! unpackvet — 解压前体检 + 受控安全解压（Archive preflight & safe extract）
 //!
-//! `check`（默认行为）只读检查 ZIP / TAR / tar.gz 压缩包，在解压之前发现
+//! `check`（默认行为）只读检查 ZIP / TAR / tar.gz / tar.bz2 压缩包，在解压之前发现
 //! 路径穿越、链接、解压炸弹、文件名乱码等问题，并递归体检嵌套压缩包；
 //! check 永不解压落盘、永不写文件。`extract` 是显式 opt-in 的受控解压：
 //! 同一文件句柄单次读入、先体检后解压，拒绝穿越/绝对路径/链接恢复/
@@ -12,14 +12,19 @@
 //! English). Help, the human report and errors follow the language;
 //! JSON field names stay English (values follow the language).
 //!
-//! clean-room 自研实现，仅依据 ZIP (APPNOTE)、ustar、gzip (RFC 1952)
-//! 与 DEFLATE (RFC 1951) 格式的公开结构描述。tar.gz 流式解压只在内存里
-//! 过一遍喂给 tar 解析器（不落盘、不写文件），CRC/ISIZE 逐成员校验。
+//! clean-room 自研实现，仅依据 ZIP (APPNOTE)、ustar、gzip (RFC 1952)、
+//! DEFLATE (RFC 1951) 与 bzip2 容器格式的公开结构描述。tar.gz/tar.bz2
+//! 流式解压只在内存里过一遍喂给 tar 解析器（不落盘、不写文件），
+//! gzip CRC/ISIZE 逐成员校验，bzip2 块 CRC 与组合 CRC 全校验。
+//! 内容扫描（--content-scan clamav|yara|both）是显式 opt-in 的外部
+//! 工具联动，见 scan.rs；默认不扫描，unpackvet 本身不是杀毒软件。
 
+mod bzip2;
 mod extract;
 mod inflate;
 mod json;
 mod mcp;
+mod scan;
 
 use std::collections::HashMap;
 use std::env;
@@ -204,6 +209,7 @@ impl Policy {
                 "NESTED_ARCHIVE",
                 "NESTED_LIMIT",
                 "GZIP_INNER_UNKNOWN",
+                "BZIP2_INNER_UNKNOWN",
                 "ENCODING_LEGACY",
                 "EXECUTABLE",
                 "ENCRYPTED",
@@ -219,6 +225,7 @@ impl Policy {
                 "NESTED_ARCHIVE",
                 "NESTED_LIMIT",
                 "GZIP_INNER_UNKNOWN",
+                "BZIP2_INNER_UNKNOWN",
                 "ENCODING_LEGACY",
                 "EXECUTABLE",
                 "ENCRYPTED",
@@ -230,6 +237,7 @@ impl Policy {
                 "NESTED_ARCHIVE",
                 "NESTED_LIMIT",
                 "GZIP_INNER_UNKNOWN",
+                "BZIP2_INNER_UNKNOWN",
             ],
             _ => &[],
         };
@@ -361,6 +369,20 @@ fn coverage_for(format: &str) -> Coverage {
         },
         "tar.gz" => Coverage {
             structure: "checked",
+            contents: "not_checked",
+            crc: "checked",
+            nested_archives: "not_checked",
+            sizes: "measured_stream",
+        },
+        "tar.bz2" => Coverage {
+            structure: "checked",
+            contents: "not_checked",
+            crc: "checked",
+            nested_archives: "not_checked",
+            sizes: "measured_stream",
+        },
+        "bzip2" => Coverage {
+            structure: "outer_only",
             contents: "not_checked",
             crc: "checked",
             nested_archives: "not_checked",
@@ -573,6 +595,8 @@ pub(crate) struct Report {
     nested_unchecked: u64,
     /// Deep-mode (--verify-data) accounting; None in default mode.
     verify: Option<VerifyStats>,
+    /// External content-scan accounting (not_requested by default).
+    content_scan: scan::ContentScan,
 }
 
 impl Report {
@@ -601,6 +625,23 @@ impl Report {
             "not_checked"
         } else if self.findings.iter().all(|f| f.severity == Severity::Info) {
             "no_structural_findings"
+        } else if self
+            .findings
+            .iter()
+            .filter(|f| f.severity > Severity::Info)
+            .all(|f| {
+                matches!(
+                    f.code,
+                    "MALWARE_DETECTED"
+                        | "YARA_MATCH"
+                        | "CONTENT_SCAN_MATCH"
+                        | "CONTENT_NOT_SCANNED"
+                        | "CONTENT_SCAN_ERROR"
+                        | "CONTENT_SCAN_UNAVAILABLE"
+                )
+            })
+        {
+            "content_findings_present"
         } else {
             "structural_findings_present"
         }
@@ -625,8 +666,8 @@ const HELP_ZH: &str = "\
 unpackvet — 解压前体检 + 受控安全解压（Archive preflight & safe extract）
 
 用法:
-  unpackvet check <文件> [--json|--sarif] [--policy 预设] [--verify-data] [--max-ratio N] [--fail-on 级别] [--no-nested] [--nested-depth N] [预算上限…] [--lang zh|en]
-  unpackvet extract <文件> --to <目录> [--policy strict] [--overwrite] [--json] [--max-files N] [--max-total-size 大小] [--max-file-size 大小] [--max-depth N] [--no-nested] [--lang zh|en]
+  unpackvet check <文件> [--json|--sarif] [--policy 预设] [--verify-data] [--content-scan clamav|yara|both] [--max-ratio N] [--fail-on 级别] [--no-nested] [--nested-depth N] [预算上限…] [--lang zh|en]
+  unpackvet extract <文件> --to <目录> [--policy strict] [--overwrite] [--json] [--content-scan clamav|yara|both] [--max-files N] [--max-total-size 大小] [--max-file-size 大小] [--max-depth N] [--no-nested] [--lang zh|en]
   unpackvet mcp [--lang zh|en]   MCP 服务器（stdio，只读工具 check_archive）
   unpackvet --help [--lang zh|en]
   unpackvet --version
@@ -637,9 +678,11 @@ unpackvet — 解压前体检 + 受控安全解压（Archive preflight & safe ex
   为中文，否则英文）。JSON 字段名始终为英文，值随语言。
 
 check（默认，只读）:
-  在解压之前只读检查 ZIP / TAR / .tar.gz / 单文件 gzip，永不解压落盘、
-  永不写文件。.tar.gz 流式解压只在内存里过一遍（不落盘），逐成员校验
-  CRC/ISIZE 后按 TAR 全量体检条目；单文件 gzip 同样整流校验。
+  在解压之前只读检查 ZIP / TAR / .tar.gz / .tar.bz2 / 单文件
+  gzip/bzip2，永不解压落盘、默认永不写文件。.tar.gz/.tar.bz2 流式
+  解压只在内存里过一遍（不落盘），校验流 CRC（gzip 逐成员
+  CRC/ISIZE，bzip2 块 CRC+组合 CRC）后按 TAR 全量体检条目；
+  单文件 gzip/bzip2 同样整流校验。
   嵌套压缩包默认递归体检（深度 3 层、单包 64 MiB、总量 256 MiB、
   最多 128 个，超限报 NESTED_LIMIT 未查；--no-nested 关闭），
   内层问题以「外层!内层路径」报告。
@@ -690,6 +733,22 @@ extract（显式 opt-in，受控安全解压）:
                   均为高级别（SYMLINK / SYMLINK_UNVERIFIED），默认阻断
   --no-nested     关闭嵌套压缩包递归体检（内层只报警告未查）
   --nested-depth N 嵌套递归深度上限 0-10（默认 3）
+  --content-scan clamav|yara|both
+                  可选内容扫描联动（默认关；unpackvet 本身不是杀毒
+                  软件）：把条目内容写进私有临时目录（0700，生成名、
+                  扫完删除——这是 check 唯一写文件的例外，且只在你
+                  显式要求时）交给外部 clamscan/yara，结果并入报告与
+                  门禁。扫描器缺失/规则缺失报 CONTENT_SCAN_UNAVAILABLE
+                  并退出 2，绝不假装干净；加密/超限/内层未单独扫描的
+                  条目报 CONTENT_NOT_SCANNED 并阻断（coverage.contents
+                  为 partial）；命中报 MALWARE_DETECTED（ClamAV，
+                  严重）/ YARA_MATCH（高）。单条目扫描上限 256MiB、
+                  总量 512MiB。extract 同样支持：扫描未完成/有命中
+                  一律拒绝解压（不写任何文件）
+  --yara-rules 文件  YARA 规则文件（--content-scan yara/both 必填）
+  --clamscan-path 路径 / --yara-path 路径  指定扫描器程序位置
+                  （不在 PATH 时用；默认 clamscan / yara）
+  --scan-timeout 秒  单个扫描器超时（默认 300）
   --to 目录       extract 目标目录（必须显式指定，不默认当前目录）
   --overwrite     extract 允许覆盖已有普通文件（符号链接仍拒绝）
   --max-files N   extract 条目数上限（默认随预设：strict/agent 10000，default 100000）
@@ -700,23 +759,26 @@ extract（显式 opt-in，受控安全解压）:
 
 严重程度: 严重 critical > 高 high > 警告 warn > 提示 info。
 结论: 通过（ok）/ 警告（warn）/ 未通过（block）。ok 不等于安全：
-文件内容不扫描恶意软件，extract 也不是杀毒软件。
+默认不扫描文件内容查恶意软件（--content-scan 是外部工具联动，
+结论来自外部扫描器），extract 也不是杀毒软件。
 
 退出码:
   0  check 通过或只有警告；extract 已解压
   1  check 未通过（有达到 --fail-on 的问题）；extract 拒绝解压（没写任何文件）
   2  用法错误、文件无法解析、格式不支持；extract 失败（已清理本次写入）
 
-支持: ZIP、未压缩 TAR、.tar.gz/.tgz、单文件 gzip（check 与 extract 均可）。
-不支持: RAR、7z、bzip2/xz/zstd 压缩 tar（明确报 UNSUPPORTED_FORMAT，不假装支持）
+支持: ZIP、未压缩 TAR、.tar.gz/.tgz、.tar.bz2/.tbz2、单文件
+gzip/bzip2（check 与 extract 均可；bzip2 块 CRC+组合 CRC 全校验，
+拼接多流按序解、尾部垃圾拒绝；旧式随机化块明确拒绝）。
+不支持: RAR、7z、xz/zstd 压缩 tar（明确报 UNSUPPORTED_FORMAT，不假装支持）
 ";
 
 const HELP_EN: &str = "\
 unpackvet — vet an archive before you extract it, or extract it under control
 
 USAGE:
-  unpackvet check <file> [--json|--sarif] [--policy PRESET] [--verify-data] [--max-ratio N] [--fail-on LEVEL] [--no-nested] [--nested-depth N] [budget limits…] [--lang zh|en]
-  unpackvet extract <file> --to <dir> [--policy strict] [--overwrite] [--json] [--max-files N] [--max-total-size SIZE] [--max-file-size SIZE] [--max-depth N] [--no-nested] [--lang zh|en]
+  unpackvet check <file> [--json|--sarif] [--policy PRESET] [--verify-data] [--content-scan clamav|yara|both] [--max-ratio N] [--fail-on LEVEL] [--no-nested] [--nested-depth N] [budget limits…] [--lang zh|en]
+  unpackvet extract <file> --to <dir> [--policy strict] [--overwrite] [--json] [--content-scan clamav|yara|both] [--max-files N] [--max-total-size SIZE] [--max-file-size SIZE] [--max-depth N] [--no-nested] [--lang zh|en]
   unpackvet mcp [--lang zh|en]   MCP server over stdio (read-only tool: check_archive)
   unpackvet --help [--lang zh|en]
   unpackvet --version
@@ -728,11 +790,13 @@ LANGUAGE:
   JSON field names always stay English; values follow the language.
 
 CHECK (default, read-only):
-  Read-only check of ZIP / TAR / .tar.gz / single-file gzip before
-  extraction. Never extracts to disk, never writes files. A .tar.gz
-  is stream-decompressed in memory only (CRC/ISIZE verified per
-  member) and its entries are vetted as TAR; a single-file gzip is
-  likewise fully stream-verified. Nested archives are checked
+  Read-only check of ZIP / TAR / .tar.gz / .tar.bz2 / single-file
+  gzip/bzip2 before extraction. Never extracts to disk and by
+  default never writes files. A .tar.gz/.tar.bz2 is
+  stream-decompressed in memory only (stream CRCs verified: gzip
+  CRC/ISIZE per member, bzip2 block + combined CRC) and its entries
+  are vetted as TAR; a single-file gzip/bzip2 is likewise fully
+  stream-verified. Nested archives are checked
   recursively by default (depth 3, 64 MiB per archive, 256 MiB
   total, at most 128 archives; over-limit inners are reported
   NESTED_LIMIT unchecked; --no-nested turns recursion off), with
@@ -809,6 +873,28 @@ OPTIONS:
   --no-nested     Turn off recursive nested-archive checking
                   (inners are reported as unchecked warnings)
   --nested-depth N Nested recursion depth limit 0-10 (default 3)
+  --content-scan clamav|yara|both
+                  Optional external content scanning (off by
+                  default; unpackvet itself is not antivirus):
+                  entry contents are written to a private temp
+                  directory (0700, generated names, deleted after
+                  scanning — the one documented exception to
+                  check's no-write rule, only when you ask) and
+                  handed to external clamscan/yara; results fold
+                  into the report and gate. A missing scanner or
+                  rules file is CONTENT_SCAN_UNAVAILABLE with exit
+                  2, never a pretend-clean; encrypted/over-cap/
+                  inner-not-separately-scanned entries are
+                  CONTENT_NOT_SCANNED and block (coverage.contents
+                  partial); matches are MALWARE_DETECTED (ClamAV,
+                  critical) / YARA_MATCH (high). Scan caps:
+                  256 MiB per entry, 512 MiB total. extract accepts
+                  the same flags and refuses to extract on any
+                  incomplete scan or match (nothing written)
+  --yara-rules FILE  YARA rules file (required for yara/both)
+  --clamscan-path PATH / --yara-path PATH  Scanner program location
+                  (when not on PATH; defaults clamscan / yara)
+  --scan-timeout SECS  Per-scanner timeout (default 300)
   --to DIR        Extract destination (required, explicit; never
                   defaults to the current directory)
   --overwrite     Extract may replace existing regular files
@@ -823,8 +909,9 @@ OPTIONS:
   --lang zh|en    Interface language (default: follow the locale)
 
 SEVERITY: critical > high > warn > info.
-Verdict: ok (pass) / warn / block. ok does not mean safe: file
-contents are not scanned for malware, and extract is not antivirus.
+Verdict: ok (pass) / warn / block. ok does not mean safe: contents
+are not scanned for malware by default (--content-scan delegates to
+an external scanner), and extract is not antivirus.
 
 EXIT CODES:
   0  Check passed or warnings only; extract succeeded
@@ -833,9 +920,12 @@ EXIT CODES:
   2  Usage error, unparseable file, or unsupported format; extract
      failed (this run's writes were cleaned up)
 
-Supported: ZIP, uncompressed TAR, .tar.gz/.tgz, single-file gzip
-(check and extract). Not supported: RAR, 7z, bzip2/xz/zstd-compressed
-tar (reported explicitly as UNSUPPORTED_FORMAT, never pretended checked).
+Supported: ZIP, uncompressed TAR, .tar.gz/.tgz, .tar.bz2/.tbz2,
+single-file gzip/bzip2 (check and extract; bzip2 block + combined
+CRCs fully verified, concatenated streams decoded in sequence,
+trailing garbage rejected, legacy randomised blocks refused).
+Not supported: RAR, 7z, xz/zstd-compressed tar (reported explicitly
+as UNSUPPORTED_FORMAT, never pretended checked).
 ";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -855,6 +945,7 @@ struct Opts {
     nested: NestedOpts,
     verify_data: bool,
     budget: Budget,
+    scan: scan::ScanOpts,
 }
 
 enum Cli {
@@ -962,6 +1053,11 @@ fn parse_cli(args: &[String]) -> Cli {
                 "--time-limit",
                 "--time-limit-ms",
                 "--max-verify-output",
+                "--content-scan",
+                "--yara-rules",
+                "--clamscan-path",
+                "--yara-path",
+                "--scan-timeout",
             ];
             for f in VALUE_FLAGS {
                 if let Some(v) = a.strip_prefix(&format!("{f}=")) {
@@ -979,6 +1075,7 @@ fn parse_cli(args: &[String]) -> Cli {
     let mut fail_on: Option<Severity> = None;
     let mut policy = Policy::Default;
     let mut nested = NestedOpts::default();
+    let mut scan_opts = scan::ScanOpts::default();
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -1238,6 +1335,95 @@ fn parse_cli(args: &[String]) -> Cli {
                     )
                 }
             },
+            "--content-scan" => {
+                i += 1;
+                match args.get(i).and_then(|v| scan::ScanKind::parse(v)) {
+                    Some(k) => scan_opts.kind = Some(k),
+                    None => {
+                        return Cli::Error(
+                            pick(
+                                lang,
+                                "--content-scan 只接受 clamav|yara|both（外部扫描器联动，默认不扫描）",
+                                "--content-scan expects clamav|yara|both (external scanner integration; off by default)",
+                            )
+                            .into(),
+                            lang,
+                        )
+                    }
+                }
+            }
+            "--yara-rules" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => scan_opts.yara_rules = Some(v.clone()),
+                    None => {
+                        return Cli::Error(
+                            pick(
+                                lang,
+                                "--yara-rules 后面需要规则文件路径",
+                                "--yara-rules needs a rules file path",
+                            )
+                            .into(),
+                            lang,
+                        )
+                    }
+                }
+            }
+            "--clamscan-path" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => scan_opts.clamscan_path = Some(v.clone()),
+                    None => {
+                        return Cli::Error(
+                            pick(
+                                lang,
+                                "--clamscan-path 后面需要 clamscan 路径",
+                                "--clamscan-path needs the clamscan path",
+                            )
+                            .into(),
+                            lang,
+                        )
+                    }
+                }
+            }
+            "--yara-path" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => scan_opts.yara_path = Some(v.clone()),
+                    None => {
+                        return Cli::Error(
+                            pick(
+                                lang,
+                                "--yara-path 后面需要 yara 路径",
+                                "--yara-path needs the yara path",
+                            )
+                            .into(),
+                            lang,
+                        )
+                    }
+                }
+            }
+            "--scan-timeout" => {
+                i += 1;
+                match args
+                    .get(i)
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .filter(|n| (1..=86400).contains(n))
+                {
+                    Some(n) => scan_opts.timeout_secs = n,
+                    None => {
+                        return Cli::Error(
+                            pick(
+                                lang,
+                                "--scan-timeout 只接受 1-86400 的秒数",
+                                "--scan-timeout expects seconds in 1-86400",
+                            )
+                            .into(),
+                            lang,
+                        )
+                    }
+                }
+            }
             s if s.starts_with('-') && s.len() > 1 => {
                 return Cli::Error(
                     if lang.is_zh() {
@@ -1259,6 +1445,9 @@ fn parse_cli(args: &[String]) -> Cli {
             }
         }
         i += 1;
+    }
+    if let Err(msg) = scan_opts.validate(lang) {
+        return Cli::Error(msg, lang);
     }
     match file {
         Some(file) => {
@@ -1287,6 +1476,7 @@ fn parse_cli(args: &[String]) -> Cli {
                 nested,
                 verify_data,
                 budget,
+                scan: scan_opts,
             })
         }
         None => Cli::Error(
@@ -1333,8 +1523,18 @@ fn run(opts: &Opts) -> u8 {
         verify_data: opts.verify_data,
         budget: opts.budget,
     };
-    match check_path_full(&opts.file, max_ratio, opts.lang, &inspect) {
-        Ok(mut report) => {
+    match check_path_full_entries(&opts.file, max_ratio, opts.lang, &inspect) {
+        Ok((mut report, entries, data)) => {
+            if opts.scan.requested() {
+                scan::apply_content_scan(
+                    &mut report,
+                    &entries,
+                    &data,
+                    &opts.scan,
+                    opts.nested,
+                    opts.lang,
+                );
+            }
             report.apply_policy(opts.policy, opts.fail_on);
             let render = |r: &Report| match opts.format {
                 OutFormat::Json => report_json(r),
@@ -1429,6 +1629,18 @@ pub(crate) fn check_path_full(
     lang: Lang,
     opts: &InspectOpts,
 ) -> Result<Report, String> {
+    Ok(check_path_full_entries(file, max_ratio, lang, opts)?.0)
+}
+
+/// Like `check_path_full`, also returning the parsed entries and
+/// the exact archive bytes (content scanning materialises entry
+/// bodies from the same bytes that were checked).
+pub(crate) fn check_path_full_entries(
+    file: &str,
+    max_ratio: f64,
+    lang: Lang,
+    opts: &InspectOpts,
+) -> Result<(Report, Vec<Entry>, Vec<u8>), String> {
     if let Ok(meta) = fs::metadata(file) {
         if meta.is_file() && meta.len() > opts.budget.max_input_bytes {
             let mut report = Report {
@@ -1460,14 +1672,16 @@ pub(crate) fn check_path_full(
                 nested_checked: 0,
                 nested_unchecked: 0,
                 verify: None,
+                content_scan: scan::ContentScan::default(),
             };
             report.coverage.structure = "not_checked";
-            return Ok(report);
+            return Ok((report, Vec::new(), Vec::new()));
         }
     }
     let (_handle, data) = read_archive_once(file, lang)?;
     let mut state = RunState::new(&opts.budget);
-    Ok(inspect_full(file, &data, max_ratio, lang, opts, 0, &mut state)?.0)
+    let (report, entries) = inspect_full(file, &data, max_ratio, lang, opts, 0, &mut state)?;
+    Ok((report, entries, data))
 }
 
 /// Open the archive once and read it fully through that one handle.
@@ -1568,6 +1782,7 @@ pub(crate) fn error_report_json(file: &str, msg: &str, policy: Policy) -> String
         nested_checked: 0,
         nested_unchecked: 0,
         verify: None,
+        content_scan: scan::ContentScan::default(),
     };
     let mut s = report_json(&report);
     s = s.replace("\"verdict\":\"ok\"", "\"verdict\":\"block\"");
@@ -1599,8 +1814,8 @@ fn parse_error(opts: &Opts, msg: &str) -> u8 {
                 "{}",
                 pick(
                     opts.lang,
-                    "（unpackvet 支持 ZIP、TAR、.tar.gz 与单文件 gzip；RAR/7z 等会明确报不支持）",
-                    "(unpackvet supports ZIP, TAR, .tar.gz and single-file gzip; RAR/7z etc. are reported as unsupported)"
+                    "（unpackvet 支持 ZIP、TAR、.tar.gz、.tar.bz2 与单文件 gzip/bzip2；RAR/7z/xz/zstd 等会明确报不支持）",
+                    "(unpackvet supports ZIP, TAR, .tar.gz, .tar.bz2 and single-file gzip/bzip2; RAR/7z/xz/zstd etc. are reported as unsupported)"
                 )
             );
         }
@@ -1642,6 +1857,9 @@ fn inspect_inner(
     if data.starts_with(&[0x1f, 0x8b]) {
         return inspect_gzip(file, data, max_ratio, lang, opts, depth, state);
     }
+    if data.starts_with(b"BZh") {
+        return inspect_bzip2(file, data, max_ratio, lang, opts, depth, state);
+    }
     if let Some((kind_zh, kind_en)) = unsupported_kind(data, file) {
         return Ok((Report {
             file: file.to_string(),
@@ -1673,6 +1891,7 @@ fn inspect_inner(
             nested_checked: 0,
             nested_unchecked: 0,
             verify: None,
+            content_scan: scan::ContentScan::default(),
         }, Vec::new()));
     }
     if is_zip(data) {
@@ -1729,12 +1948,6 @@ fn inspect_inner(
 
 fn unsupported_kind(data: &[u8], file: &str) -> Option<(&'static str, &'static str)> {
     let starts = |magic: &[u8]| data.len() >= magic.len() && &data[..magic.len()] == magic;
-    if starts(b"BZh") {
-        return Some((
-            "bzip2 压缩文件（.bz2 / .tar.bz2）",
-            "a bzip2 file (.bz2 / .tar.bz2)",
-        ));
-    }
     if starts(&[0xfd, b'7', b'z', b'X', b'Z', 0x00]) {
         return Some(("xz 压缩文件（.xz / .tar.xz）", "an xz file (.xz / .tar.xz)"));
     }
@@ -1774,8 +1987,22 @@ fn unsupported_kind(data: &[u8], file: &str) -> Option<(&'static str, &'static s
         (
             ".tar.bz2",
             (
-                "bzip2 压缩的 tar（.tar.bz2）",
-                "a bzip2-compressed tar (.tar.bz2)",
+                "名为 .tar.bz2 但内容不是 bzip2 的文件",
+                "a file named .tar.bz2 whose content is not bzip2",
+            ),
+        ),
+        (
+            ".tbz2",
+            (
+                "名为 .tbz2 但内容不是 bzip2 的文件",
+                "a file named .tbz2 whose content is not bzip2",
+            ),
+        ),
+        (
+            ".bz2",
+            (
+                "名为 .bz2 但内容不是 bzip2 的文件",
+                "a file named .bz2 whose content is not bzip2",
             ),
         ),
         (
@@ -1880,6 +2107,22 @@ fn gzip_fname(data: &[u8], lang: Lang) -> Result<Option<String>, String> {
 /// 内层不是 tar -> 回到单文件 gzip 外层体检（只报头尾声明值，并
 /// 明说内层未检查）。文件名/FNAME 明确是 .tar.gz 却解不出 tar 时
 /// 报错退出 2，不降级假装单文件。
+/// Decompress a gzip or bzip2 stream into `sink`, returning
+/// (decompressed_bytes, stopped_early). Both codecs verify their
+/// stream CRCs before reporting success.
+fn decompress_stream<F: FnMut(&[u8]) -> inflate::Flow>(
+    kind: &str,
+    data: &[u8],
+    max_out: u64,
+    sink: F,
+) -> Result<(u64, bool), String> {
+    if kind == "gzip" {
+        inflate::gunzip(data, max_out, sink).map(|s| (s.decompressed, s.stopped_early))
+    } else {
+        bzip2::bunzip2(data, max_out, sink).map(|s| (s.decompressed, s.stopped_early))
+    }
+}
+
 fn inspect_gzip(
     file: &str,
     data: &[u8],
@@ -1889,25 +2132,65 @@ fn inspect_gzip(
     depth: u32,
     state: &mut RunState,
 ) -> Result<(Report, Vec<Entry>), String> {
+    inspect_stream_tar("gzip", file, data, max_ratio, lang, opts, depth, state)
+}
+
+fn inspect_bzip2(
+    file: &str,
+    data: &[u8],
+    max_ratio: f64,
+    lang: Lang,
+    opts: &InspectOpts,
+    depth: u32,
+    state: &mut RunState,
+) -> Result<(Report, Vec<Entry>), String> {
+    inspect_stream_tar("bzip2", file, data, max_ratio, lang, opts, depth, state)
+}
+
+/// Shared tar.gz / tar.bz2 / single-file gzip / single-file bzip2
+/// inspection: the whole stream is decompressed in memory (CRC
+/// verified: gzip CRC/ISIZE per member, bzip2 block + combined
+/// CRC), tar content gets full entry vetting, non-tar content gets
+/// an outer-layer report with the measured real size.
+#[allow(clippy::too_many_arguments)]
+fn inspect_stream_tar(
+    kind: &str, // "gzip" | "bzip2"
+    file: &str,
+    data: &[u8],
+    max_ratio: f64,
+    lang: Lang,
+    opts: &InspectOpts,
+    depth: u32,
+    state: &mut RunState,
+) -> Result<(Report, Vec<Entry>), String> {
     let nested = opts.nested;
+    let tar_format: &'static str = if kind == "gzip" { "tar.gz" } else { "tar.bz2" };
+    let single_format: &'static str = if kind == "gzip" { "gzip" } else { "bzip2" };
     // Decompressed cap: streaming skips bodies, so this bounds CPU,
     // not memory. 4 GiB of tar stream is far beyond a preflight gate;
     // hitting it with a small input is itself bomb evidence.
     const MAX_DECOMPRESSED: u64 = 4 * 1024 * 1024 * 1024;
     let lower = file.to_ascii_lowercase();
-    let named_tar = [".tar.gz", ".tgz", ".taz"]
-        .iter()
-        .any(|e| lower.ends_with(e));
-    let fname_tar = gzip_fname(data, lang)
-        .ok()
-        .flatten()
-        .map(|n| n.to_ascii_lowercase().ends_with(".tar"))
-        .unwrap_or(false);
+    let named_tar = if kind == "gzip" {
+        [".tar.gz", ".tgz", ".taz"]
+            .iter()
+            .any(|e| lower.ends_with(e))
+    } else {
+        [".tar.bz2", ".tbz2", ".tbz"]
+            .iter()
+            .any(|e| lower.ends_with(e))
+    };
+    let fname_tar = kind == "gzip"
+        && gzip_fname(data, lang)
+            .ok()
+            .flatten()
+            .map(|n| n.to_ascii_lowercase().ends_with(".tar"))
+            .unwrap_or(false);
 
     let capture_nested = nested.enabled && depth < nested.max_depth;
     let mut parser = TarParser::with_capture(lang, capture_nested);
     // First bytes of the decompressed stream, to recognise a nested
-    // archive inside a single-file gzip even without a telling name.
+    // archive inside a single-file stream even without a telling name.
     let mut sniff: Vec<u8> = Vec::new();
     // Ratio early-stop: decompressed bytes only grow and the
     // compressed size is the whole file, so once the measured stream
@@ -1919,12 +2202,12 @@ fn inspect_gzip(
     let mut seen: u64 = 0;
     let mut bomb_early = false;
     // Never stop early just because the content is not a tar: the
-    // whole stream (every member's CRC/ISIZE, trailing bytes) must
-    // be verified before a single-file gzip may pass, otherwise a
-    // corrupt tail or a smuggled later member would false-ok.
+    // whole stream (every member's/block's CRC, trailing bytes) must
+    // be verified before a single-file stream may pass, otherwise a
+    // corrupt tail or a smuggled later member/stream would false-ok.
     // Stopping is only safe once the parser has an error, because
     // that path already blocks with exit 2.
-    let result = inflate::gunzip(data, MAX_DECOMPRESSED, |chunk| {
+    let result = decompress_stream(kind, data, MAX_DECOMPRESSED, |chunk| {
         seen += chunk.len() as u64;
         if sniff.len() < 512 {
             let take = (512 - sniff.len()).min(chunk.len());
@@ -1941,54 +2224,69 @@ fn inspect_gzip(
         }
     });
     match result {
-        Ok(stats) => {
+        Ok((decompressed, stopped_early)) => {
             if bomb_early {
-                return partial_bomb_report(file, data, &mut parser, seen, max_ratio, lang, true);
-            }
-            if stats.stopped_early && parser.error.is_none() {
-                // Defensive: an unverified tail must never pass.
-                return Err(pick(
+                return partial_bomb_report(
+                    kind,
+                    file,
+                    data,
+                    &mut parser,
+                    seen,
+                    max_ratio,
                     lang,
-                    "gzip 流未完整校验（提前停止），拒绝按已体检处理",
-                    "the gzip stream was not fully verified (stopped early); refusing to treat it as checked",
-                )
-                .into());
+                    true,
+                );
             }
-            let _ = stats.members;
+            if stopped_early && parser.error.is_none() {
+                // Defensive: an unverified tail must never pass.
+                return Err(if lang.is_zh() {
+                    format!("{kind} 流未完整校验（提前停止），拒绝按已体检处理")
+                } else {
+                    format!(
+                        "the {kind} stream was not fully verified (stopped early); refusing to treat it as checked"
+                    )
+                });
+            }
             if parser.not_tar
                 || (parser.entries.is_empty() && parser.zero_blocks == 0 && !parser.saw_any)
             {
                 if named_tar || fname_tar {
-                    return Err(pick(
-                        lang,
-                        "文件名说是 .tar.gz，但解压后内层不是 tar，文件可能已损坏或被改名",
-                        "the name says .tar.gz but the decompressed content is not a tar; the file may be corrupt or renamed",
-                    )
-                    .into());
+                    return Err(if lang.is_zh() {
+                        format!(
+                            "文件名说是 .{tar_format}，但解压后内层不是 tar，文件可能已损坏或被改名"
+                        )
+                    } else {
+                        format!(
+                            "the name says .{tar_format} but the decompressed content is not a tar; the file may be corrupt or renamed"
+                        )
+                    });
                 }
-                // Single-file gzip: outer-layer check only. The
-                // stream was fully decompressed in memory (CRC/ISIZE
-                // verified for every member) solely to tell tar from
-                // non-tar and to measure the real size; the inner
-                // contents themselves are not inspected.
-                let (mut entry, mut inner_known) = parse_gzip(file, data, lang)?;
-                entry.uncompressed = stats.decompressed;
-                // Nested archive inside a single-file gzip (by name
+                // Single-file stream: outer-layer check only. The
+                // stream was fully decompressed in memory (CRC
+                // verified) solely to tell tar from non-tar and to
+                // measure the real size; the inner contents
+                // themselves are not inspected.
+                let (mut entry, mut inner_known) = if kind == "gzip" {
+                    parse_gzip(file, data, lang)?
+                } else {
+                    parse_bzip2_entry(file, data)
+                };
+                entry.uncompressed = decompressed;
+                // Nested archive inside a single-file stream (by name
                 // or by content magic): capture the inner bytes with
                 // a second pass over the same in-memory stream so
                 // recursion can vet them. Bounded by the per-archive
                 // cap; larger inners are reported unchecked.
                 if capture_nested && (is_archive_name(&entry.name) || archive_magic(&sniff)) {
-                    if stats.decompressed <= NESTED_PER_ARCHIVE_CAP {
-                        let mut body: Vec<u8> = Vec::with_capacity(stats.decompressed as usize);
-                        let again = inflate::gunzip(data, NESTED_PER_ARCHIVE_CAP, |chunk| {
-                            body.extend_from_slice(chunk);
-                            inflate::Flow::Continue
-                        });
-                        if again.is_ok() && body.len() as u64 == stats.decompressed {
+                    if decompressed <= NESTED_PER_ARCHIVE_CAP {
+                        let mut body: Vec<u8> = Vec::with_capacity(decompressed as usize);
+                        let again =
+                            decompress_stream(kind, data, NESTED_PER_ARCHIVE_CAP, |chunk| {
+                                body.extend_from_slice(chunk);
+                                inflate::Flow::Continue
+                            });
+                        if again.is_ok() && body.len() as u64 == decompressed {
                             entry.captured_body = Some(body);
-                            // Inner recognised as an archive and
-                            // captured for recursion: not "unknown".
                             inner_known = true;
                         } else {
                             entry.body_unavailable = Some("unreadable");
@@ -2000,7 +2298,7 @@ fn inspect_gzip(
                 let entries = vec![entry];
                 let mut report = build_report(
                     file,
-                    "gzip",
+                    single_format,
                     &entries,
                     Some(data.len() as u64),
                     max_ratio,
@@ -2009,13 +2307,17 @@ fn inspect_gzip(
                 if !inner_known {
                     report.findings.push(Finding::new(
                         Severity::Warn,
-                        "GZIP_INNER_UNKNOWN",
+                        if kind == "gzip" {
+                            "GZIP_INNER_UNKNOWN"
+                        } else {
+                            "BZIP2_INNER_UNKNOWN"
+                        },
                         "",
-                        pick(
-                            lang,
-                            "这是单文件 gzip：整条流已校验 CRC/ISIZE 并量出真实解压大小，但只体检了外层（原文件名与大小）；里面到底是什么类型看不出来，内层内容这次没检查到",
-                            "this is a single-file gzip: the whole stream was CRC/ISIZE-verified and its real decompressed size measured, but only the outer layer (original name and size) was checked; the inner type is unknown and its contents were not checked",
-                        ),
+                        if lang.is_zh() {
+                            format!("这是单文件 {kind}：整条流已校验 CRC 并量出真实解压大小，但只体检了外层（原文件名与大小）；里面到底是什么类型看不出来，内层内容这次没检查到")
+                        } else {
+                            format!("this is a single-file {kind}: the whole stream was CRC-verified and its real decompressed size measured, but only the outer layer (original name and size) was checked; the inner type is unknown and its contents were not checked")
+                        },
                         pick(
                             lang,
                             "解压出内层文件后，对它再跑一次 unpackvet check 再打开/再解压",
@@ -2031,7 +2333,7 @@ fn inspect_gzip(
                         entries_verified: 1,
                         entries_unverified: 0,
                         bytes_read: data.len() as u64,
-                        decompressed_bytes: stats.decompressed,
+                        decompressed_bytes: decompressed,
                     });
                     report.coverage.sizes = "measured";
                 }
@@ -2053,7 +2355,7 @@ fn inspect_gzip(
             let entries = parser.finish()?;
             let mut report = build_report(
                 file,
-                "tar.gz",
+                tar_format,
                 &entries,
                 Some(data.len() as u64),
                 max_ratio,
@@ -2061,8 +2363,8 @@ fn inspect_gzip(
             );
             // Whole-archive ratio from the measured stream (headers
             // and padding included), not just summed entry sizes.
-            if stats.decompressed >= 10 * 1024 * 1024
-                && (stats.decompressed as f64 / data.len() as f64) > max_ratio
+            if decompressed >= 10 * 1024 * 1024
+                && (decompressed as f64 / data.len() as f64) > max_ratio
                 && !report.findings.iter().any(|f| f.code == "BOMB_RATIO")
             {
                 report.findings.push(Finding::new(
@@ -2072,16 +2374,16 @@ fn inspect_gzip(
                     if lang.is_zh() {
                         format!(
                             "整个包解压后膨胀约 {:.0} 倍（{} → {}），像解压炸弹",
-                            stats.decompressed as f64 / data.len() as f64,
+                            decompressed as f64 / data.len() as f64,
                             human_size(data.len() as u64),
-                            human_size(stats.decompressed)
+                            human_size(decompressed)
                         )
                     } else {
                         format!(
                             "the whole archive expands about {:.0}x on extraction ({} -> {}), like a decompression bomb",
-                            stats.decompressed as f64 / data.len() as f64,
+                            decompressed as f64 / data.len() as f64,
                             human_size(data.len() as u64),
-                            human_size(stats.decompressed)
+                            human_size(decompressed)
                         )
                     },
                     pick(
@@ -2099,7 +2401,7 @@ fn inspect_gzip(
                     entries_verified: entries.len() as u64,
                     entries_unverified: 0,
                     bytes_read: data.len() as u64,
-                    decompressed_bytes: stats.decompressed,
+                    decompressed_bytes: decompressed,
                 });
                 report.coverage.sizes = "measured";
             }
@@ -2117,10 +2419,8 @@ fn inspect_gzip(
         }
         Err(msg) => {
             if msg.contains("safety cap") {
-                // Decompressed past the cap: report what was seen so
-                // far plus a critical bomb finding instead of OOMing
-                // or silently passing.
                 return partial_bomb_report(
+                    kind,
                     file,
                     data,
                     &mut parser,
@@ -2131,29 +2431,68 @@ fn inspect_gzip(
                 );
             }
             if parser.not_tar && !named_tar && !fname_tar {
-                // Not a tar and the deflate stream itself is broken
-                // later: still an outer-layer gzip report would hide
-                // corruption, so surface the parse error.
                 return Err(if lang.is_zh() {
-                    format!("gzip 解压流损坏：{msg}")
+                    format!("{kind} 解压流损坏：{msg}")
                 } else {
-                    format!("gzip stream is corrupt: {msg}")
+                    format!("{kind} stream is corrupt: {msg}")
                 });
             }
             Err(if lang.is_zh() {
-                format!("gzip/tar.gz 解析失败：{msg}")
+                format!("{kind}/{tar_format} 解析失败：{msg}")
             } else {
-                format!("gzip/tar.gz parse failed: {msg}")
+                format!("{kind}/{tar_format} parse failed: {msg}")
             })
         }
     }
 }
 
-/// Report for a gzip stream stopped early (proven bomb ratio or the
-/// decompressed-size safety cap): only the part seen so far was
-/// checked, CRC/ISIZE were not verified, and coverage says so
+/// Single-file bzip2 outer entry: bzip2 stores no original filename,
+/// so the entry name is the file name minus its .bz2 suffix. The
+/// decompressed size is overwritten by the caller with the measured
+/// stream size. Returns (entry, inner type known).
+fn parse_bzip2_entry(file: &str, data: &[u8]) -> (Entry, bool) {
+    let base = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    let stem = base
+        .strip_suffix(".bz2")
+        .or_else(|| base.strip_suffix(".BZ2"))
+        .or_else(|| base.strip_suffix(".tbz2"))
+        .unwrap_or(base);
+    let known = stem.contains('.');
+    (
+        Entry {
+            raw_name: stem.as_bytes().to_vec(),
+            is_dir: false,
+            is_symlink: false,
+            is_hardlink: false,
+            special_file: None,
+            setuid: false,
+            link_target: None,
+            link_target_unknown: false,
+            encrypted: false,
+            compressed: data.len() as u64,
+            uncompressed: 0,
+            utf8_flag: true,
+            name: stem.to_string(),
+            mode: 0o644,
+            is_regular: true,
+            zip_method: 0,
+            zip_crc: 0,
+            zip_flags: 0,
+            zip_local_offset: 0,
+            captured_body: None,
+            body_unavailable: None,
+        },
+        known,
+    )
+}
+
+/// Report for a gzip/bzip2 stream stopped early (proven bomb ratio
+/// or the decompressed-size safety cap): only the part seen so far
+/// was checked, stream CRCs were not verified, and coverage says so
 /// instead of claiming a full check.
+#[allow(clippy::too_many_arguments)]
 fn partial_bomb_report(
+    kind: &str,
     file: &str,
     data: &[u8],
     parser: &mut TarParser,
@@ -2163,11 +2502,18 @@ fn partial_bomb_report(
     ratio_proven: bool,
 ) -> Result<(Report, Vec<Entry>), String> {
     let (format, entries) = if parser.not_tar {
-        let (mut entry, _) = parse_gzip(file, data, lang)?;
+        let (mut entry, _) = if kind == "gzip" {
+            parse_gzip(file, data, lang)?
+        } else {
+            parse_bzip2_entry(file, data)
+        };
         entry.uncompressed = seen;
-        ("gzip", vec![entry])
+        (if kind == "gzip" { "gzip" } else { "bzip2" }, vec![entry])
     } else {
-        ("tar.gz", std::mem::take(&mut parser.entries))
+        (
+            if kind == "gzip" { "tar.gz" } else { "tar.bz2" },
+            std::mem::take(&mut parser.entries),
+        )
     };
     let mut report = build_report(
         file,
@@ -2180,7 +2526,7 @@ fn partial_bomb_report(
     report.coverage.crc = "not_checked";
     report.coverage.nested_archives = "partial";
     report.coverage.sizes = "measured_partial";
-    if format == "tar.gz" {
+    if matches!(format, "tar.gz" | "tar.bz2") {
         report.coverage.structure = "partial";
     }
     let message = if ratio_proven {
@@ -2945,6 +3291,12 @@ struct TarParser {
     error: Option<String>,
     capture_nested: bool,
     capture_budget: usize,
+    /// Content-scan pass: capture every regular body (bounded by
+    /// capture_per_entry and capture_budget), not just nested
+    /// archives. Over-cap bodies are marked body_unavailable so the
+    /// scan reports them not scanned.
+    capture_all: bool,
+    capture_per_entry: u64,
 }
 
 enum TarState {
@@ -2986,7 +3338,16 @@ impl TarParser {
             error: None,
             capture_nested,
             capture_budget: NESTED_CAPTURE_BUDGET,
+            capture_all: false,
+            capture_per_entry: 0,
         }
+    }
+    fn with_capture_all(lang: Lang, per_entry_cap: u64, total_budget: usize) -> Self {
+        let mut p = TarParser::with_capture(lang, false);
+        p.capture_all = true;
+        p.capture_per_entry = per_entry_cap;
+        p.capture_budget = total_budget;
+        p
     }
 
     fn feed(&mut self, mut data: &[u8]) {
@@ -3133,6 +3494,16 @@ impl TarParser {
         // it unchecked instead of pretending.
         let mut capture_body = false;
         let mut body_unavailable = None;
+        if self.capture_all && matches!(typeflag, b'0' | 0 | b'7') {
+            if size > self.capture_per_entry {
+                body_unavailable = Some("too_large");
+            } else if size as usize > self.capture_budget {
+                body_unavailable = Some("budget");
+            } else {
+                capture_body = true;
+                self.capture_budget -= size as usize;
+            }
+        }
         if self.capture_nested && matches!(typeflag, b'0' | 0 | b'7') {
             let eff_name = self
                 .pending_pax
@@ -4190,6 +4561,7 @@ fn build_report(
         nested_checked: 0,
         nested_unchecked: 0,
         verify: None,
+        content_scan: scan::ContentScan::default(),
     }
 }
 
@@ -4939,7 +5311,7 @@ fn process_nested(
         .filter(|e| {
             !e.is_dir
                 && (is_archive_name(&e.name)
-                    || (report.format == "gzip" && e.captured_body.is_some()))
+                    || (matches!(report.format, "gzip" | "bzip2") && e.captured_body.is_some()))
         })
         .collect();
     report.findings.retain(|f| f.code != "NESTED_ARCHIVE");
@@ -5097,8 +5469,8 @@ fn process_nested(
                 Severity::Warn,
                 pick(
                     lang,
-                    "名字像压缩包，但内容认不出是 ZIP/TAR/gzip 等格式，无法递归检查",
-                    "the name looks like an archive but the contents are not a recognised ZIP/TAR/gzip format; cannot check recursively",
+                    "名字像压缩包，但内容认不出是 ZIP/TAR/gzip/bzip2 等格式，无法递归检查",
+                    "the name looks like an archive but the contents are not a recognised ZIP/TAR/gzip/bzip2 format; cannot check recursively",
                 )
                 .into(),
                 &mut any_unchecked,
@@ -5118,8 +5490,8 @@ fn process_nested(
                     Severity::Warn,
                     pick(
                         lang,
-                        "内层是 unpackvet 不支持的格式（如 RAR/7z/bzip2/xz/zstd），无法递归检查",
-                        "the inner archive is a format unpackvet does not support (e.g. RAR/7z/bzip2/xz/zstd); cannot check recursively",
+                        "内层是 unpackvet 不支持的格式（如 RAR/7z/xz/zstd），无法递归检查",
+                        "the inner archive is a format unpackvet does not support (e.g. RAR/7z/xz/zstd); cannot check recursively",
                     )
                     .into(),
                     &mut any_unchecked,
@@ -5260,6 +5632,9 @@ fn report_human(r: &Report, lang: Lang) -> String {
     let headline = match (r.verdict(), lang) {
         ("block", Lang::Zh) => "结论: 未通过（严重）——先别解压，这个包有高/严重项。",
         ("warn", Lang::Zh) => "结论: 警告——有警告项，先看下面再决定是否解压。",
+        (_, Lang::Zh) if r.content_scan.status == "completed" => {
+            "结论: 通过体检，没发现结构问题，外部扫描器也没命中。这不等于绝对安全，解压前仍请确认来源可信。"
+        }
         (_, Lang::Zh) => {
             "结论: 通过体检，没发现结构问题。这不等于安全——文件内容没有检查，解压前仍请确认来源可信。"
         }
@@ -5268,6 +5643,9 @@ fn report_human(r: &Report, lang: Lang) -> String {
         }
         ("warn", Lang::En) => {
             "Verdict: WARN — there are warnings; read below before deciding whether to extract."
+        }
+        (_, Lang::En) if r.content_scan.status == "completed" => {
+            "Verdict: PASS — no structural problems found and the external scanner reported no match. That does not mean absolutely safe; still confirm the source is trusted before extracting."
         }
         (_, Lang::En) => {
             "Verdict: PASS — no structural problems found. That does not mean safe: file contents were not checked, so still confirm the source is trusted before extracting."
@@ -5279,7 +5657,9 @@ fn report_human(r: &Report, lang: Lang) -> String {
         "zip" => "ZIP",
         "tar" => "TAR",
         "tar.gz" => "TAR.GZ",
+        "tar.bz2" => "TAR.BZ2",
         "gzip" => "gzip",
+        "bzip2" => "bzip2",
         "unsupported" => pick(lang, "不支持的格式", "unsupported format"),
         _ => pick(lang, "未知格式", "unknown format"),
     };
@@ -5344,6 +5724,27 @@ fn report_human(r: &Report, lang: Lang) -> String {
             ));
         }
     }
+    if r.content_scan.requested {
+        if lang.is_zh() {
+            out.push_str(&format!(
+                "内容扫描（外部 {}）: 状态 {}，已扫 {} 个条目，没扫到 {} 个，命中 {} 条。\n",
+                r.content_scan.scanners.join("+"),
+                r.content_scan.status,
+                r.content_scan.entries_scanned,
+                r.content_scan.entries_not_scanned,
+                r.content_scan.matches
+            ));
+        } else {
+            out.push_str(&format!(
+                "Content scan (external {}): status {}, {} entr(ies) scanned, {} not scanned, {} match(es).\n",
+                r.content_scan.scanners.join("+"),
+                r.content_scan.status,
+                r.content_scan.entries_scanned,
+                r.content_scan.entries_not_scanned,
+                r.content_scan.matches
+            ));
+        }
+    }
     if r.findings.is_empty() || r.findings.iter().all(|f| f.severity == Severity::Info) {
         out.push_str(pick(
             lang,
@@ -5384,11 +5785,19 @@ fn report_human(r: &Report, lang: Lang) -> String {
             ));
         }
     }
-    out.push_str(pick(
-        lang,
-        "\n（check 只读检查结构与嵌套包，tar.gz/gzip 只在内存里流式过一遍、不解压落盘、没写任何文件；文件内容不查恶意软件，ok 不等于安全。受控解压用 unpackvet extract。）\n",
-        "\n(check vetted structure and nested archives read-only; tar.gz/gzip streams pass through memory only, nothing was extracted to disk or written. File contents are not scanned for malware; ok does not mean safe. For controlled extraction use unpackvet extract.)\n",
-    ));
+    if r.content_scan.requested {
+        out.push_str(pick(
+            lang,
+            "\n（check 只读检查结构与嵌套包，tar.gz/tar.bz2 只在内存里流式过一遍、不解压落盘；本次按你的要求把条目内容写进私有临时目录交给外部扫描器、扫完已删除。unpackvet 本身不是杀毒软件，扫描结论来自外部工具，ok 不等于绝对安全。受控解压用 unpackvet extract。）\n",
+            "\n(check vetted structure and nested archives read-only; tar.gz/tar.bz2 streams pass through memory only and nothing was extracted to disk. As requested, entry contents were written to a private temp directory for the external scanner and deleted afterwards. unpackvet itself is not antivirus — scan verdicts come from the external tool — and ok does not mean absolutely safe. For controlled extraction use unpackvet extract.)\n",
+        ));
+    } else {
+        out.push_str(pick(
+            lang,
+            "\n（check 只读检查结构与嵌套包，tar.gz/tar.bz2 只在内存里流式过一遍、不解压落盘、没写任何文件；文件内容不查恶意软件，ok 不等于安全。受控解压用 unpackvet extract。）\n",
+            "\n(check vetted structure and nested archives read-only; tar.gz/tar.bz2 streams pass through memory only, nothing was extracted to disk or written. File contents are not scanned for malware; ok does not mean safe. For controlled extraction use unpackvet extract.)\n",
+        ));
+    }
     out
 }
 
@@ -5444,6 +5853,7 @@ pub(crate) fn report_json(r: &Report) -> String {
         )),
         None => out.push_str(",\"verify_data\":null"),
     }
+    out.push_str(&format!(",\"content_scan\":{}", r.content_scan.to_json()));
     out.push_str(",\"findings\":[");
     for (i, f) in r.findings.iter().enumerate() {
         if i > 0 {
@@ -5627,6 +6037,41 @@ const SARIF_RULES: &[(&str, &str, &str)] = &[
         "error",
     ),
     (
+        "BZIP2_INNER_UNKNOWN",
+        "Single-file bzip2, inner contents not checked",
+        "warning",
+    ),
+    (
+        "MALWARE_DETECTED",
+        "External ClamAV scan flags the entry as malware",
+        "error",
+    ),
+    (
+        "YARA_MATCH",
+        "External YARA rule matches the entry contents",
+        "error",
+    ),
+    (
+        "CONTENT_SCAN_MATCH",
+        "Further external content-scan matches not listed individually",
+        "error",
+    ),
+    (
+        "CONTENT_NOT_SCANNED",
+        "Entry contents were not scanned by the requested external scanner; not scanned does not mean clean",
+        "error",
+    ),
+    (
+        "CONTENT_SCAN_ERROR",
+        "External content scanner errored or timed out; results incomplete",
+        "error",
+    ),
+    (
+        "CONTENT_SCAN_UNAVAILABLE",
+        "Requested external content scanner unavailable; contents not scanned",
+        "error",
+    ),
+    (
         "BUDGET_EXCEEDED",
         "Resource budget exceeded (input/entries/depth/links/findings/report/time/verify output); not a pass",
         "error",
@@ -5690,7 +6135,7 @@ pub(crate) fn report_sarif(r: &Report) -> String {
         ));
     }
     format!(
-        "{{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{}}},\"results\":[{}],\"properties\":{{\"format\":{},\"entries\":{},\"verdict\":{},\"status\":{},\"fail_on\":{},\"policy\":{},\"nested\":{{\"checked\":{},\"unchecked\":{}}},\"coverage\":{{\"structure\":{},\"contents\":{},\"crc\":{},\"nested_archives\":{},\"sizes\":{}}},\"verify_data\":{}}}}}]}}",
+        "{{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{}}},\"results\":[{}],\"properties\":{{\"format\":{},\"entries\":{},\"verdict\":{},\"status\":{},\"fail_on\":{},\"policy\":{},\"nested\":{{\"checked\":{},\"unchecked\":{}}},\"coverage\":{{\"structure\":{},\"contents\":{},\"crc\":{},\"nested_archives\":{},\"sizes\":{}}},\"verify_data\":{},\"content_scan\":{}}}}}]}}",
         sarif_driver(),
         results,
         json_str(r.format),
@@ -5712,7 +6157,8 @@ pub(crate) fn report_sarif(r: &Report) -> String {
                 v.entries_verified, v.entries_unverified, v.bytes_read, v.decompressed_bytes
             ),
             None => "null".to_string(),
-        }
+        },
+        r.content_scan.to_json()
     )
 }
 
