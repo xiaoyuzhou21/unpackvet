@@ -740,13 +740,16 @@ fn windows_reserved_edge_cases() {
 }
 
 #[test]
-fn zip_symlink_warns() {
+fn zip_symlink_escape_blocks() {
+    // Target is read from the data region: an absolute target is
+    // high and blocks at the default --fail-on high.
     let mut e = z("link", b"/etc/passwd");
     e.ext_attrs = 0o120777 << 16;
     let bytes = build_zip(&[e]);
     let (code, stdout, _) = run_unpackvet("link.zip", &bytes, &["--json"]);
-    assert_eq!(code, 0, "{stdout}");
+    assert_eq!(code, 1, "{stdout}");
     assert!(stdout.contains("\"code\":\"SYMLINK\""), "{stdout}");
+    assert!(stdout.contains("\"severity\":\"high\""), "{stdout}");
 }
 
 #[test]
@@ -1878,8 +1881,19 @@ fn extract_duplicates_case_reserved_and_self_overwrite() {
     assert_eq!(code, 1, "{stdout}");
     let _ = fs::remove_dir_all(&dir);
     let (code, stdout, _, dir, dest) = run_extract("case.zip", &bytes, &["--policy", "linux"]);
-    assert_eq!(code, 0, "{stdout}");
-    assert!(dest.join("Readme.txt").exists() && dest.join("README.txt").exists());
+    // linux policy permits case variants; only a case-sensitive
+    // filesystem can actually hold both (macOS/Windows defaults
+    // cannot, and extract must fail cleanly there instead).
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(code, 0, "{stdout}");
+        assert!(dest.join("Readme.txt").exists() && dest.join("README.txt").exists());
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        assert!(code == 1 || code == 2, "{code} {stdout}");
+        assert!(!dest.exists(), "{stdout}");
+    }
     let _ = fs::remove_dir_all(&dir);
 
     let bytes = build_zip(&[z("CON.txt", b"x")]);
@@ -1887,8 +1901,18 @@ fn extract_duplicates_case_reserved_and_self_overwrite() {
     assert_eq!(code, 1, "{stdout}");
     let _ = fs::remove_dir_all(&dir);
     let (code, stdout, _, dir, dest) = run_extract("con.zip", &bytes, &[]);
-    assert_eq!(code, 0, "{stdout}");
-    assert!(dest.join("CON.txt").exists());
+    // Default policy allows CON.txt except on Windows itself, where
+    // reserved names are always refused.
+    #[cfg(not(windows))]
+    {
+        assert_eq!(code, 0, "{stdout}");
+        assert!(dest.join("CON.txt").exists());
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(code, 1, "{stdout}");
+        assert!(!dest.exists());
+    }
     let _ = fs::remove_dir_all(&dir);
 
     // Entry that would overwrite the archive itself.
@@ -2089,4 +2113,198 @@ fn extract_nested_gate() {
     assert_eq!(code, 0, "{stdout}");
     assert!(dest.join("inner.zip").exists());
     let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// ZIP symlink target resolution / --verify-data / resource budget
+// ---------------------------------------------------------------------------
+
+fn zip_symlink(name: &str, target: &[u8]) -> Z {
+    let mut e = z(name, target);
+    e.ext_attrs = 0o120777 << 16;
+    e
+}
+
+#[test]
+fn zip_symlink_internal_warns_escape_variants_block() {
+    // dir/link -> ../file.txt resolves inside the archive: warn only.
+    let bytes = build_zip(&[z("file.txt", b"x"), zip_symlink("dir/link", b"../file.txt")]);
+    let (code, stdout, _) = run_unpackvet("in.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"code\":\"SYMLINK\""), "{stdout}");
+    assert!(!stdout.contains("\"severity\":\"high\""), "{stdout}");
+    // Root link dipping out and back in still escapes.
+    let bytes = build_zip(&[zip_symlink("link", b"../x/../y")]);
+    let (code, stdout, _) = run_unpackvet("dip.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    // Windows drive target escapes.
+    let bytes = build_zip(&[zip_symlink("link", b"C:\\Windows\\evil")]);
+    let (code, _, _) = run_unpackvet("win.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1);
+    // Deflate-compressed symlink target is really read.
+    let mut e = zip_symlink("link", b"placeholder");
+    e.method = 8;
+    e.data = deflate_stored(b"../../etc/passwd");
+    e.crc_data = Some(b"../../etc/passwd".to_vec());
+    e.claimed = Some((e.data.len() as u64, 16));
+    let bytes = build_zip(&[e]);
+    let (code, stdout, _) = run_unpackvet("defl.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("../../etc/passwd"), "{stdout}");
+}
+
+#[test]
+fn zip_symlink_unverifiable_is_high() {
+    // Encrypted symlink: target cannot be read -> high, blocks.
+    let mut e = zip_symlink("link", b"file.txt");
+    e.flags = 0x0801;
+    let bytes = build_zip(&[e]);
+    let (code, stdout, _) = run_unpackvet("enc.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("SYMLINK_UNVERIFIED"), "{stdout}");
+    // Unsupported compression method.
+    let mut e = zip_symlink("link", b"file.txt");
+    e.method = 9;
+    let bytes = build_zip(&[e]);
+    let (code, stdout, _) = run_unpackvet("m9.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("SYMLINK_UNVERIFIED"), "{stdout}");
+    // Corrupt target data (CRC does not match the body).
+    let mut e = zip_symlink("link", b"file.txt");
+    e.crc_data = Some(b"other.txt".to_vec());
+    let bytes = build_zip(&[e]);
+    let (code, stdout, _) = run_unpackvet("badcrc.zip", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("SYMLINK_UNVERIFIED"), "{stdout}");
+    // Empty TAR linkname is likewise unverifiable.
+    let mut sym = t("link", b"");
+    sym.typeflag = b'2';
+    sym.link = String::new();
+    let bytes = build_tar(&[sym]);
+    let (code, stdout, _) = run_unpackvet("empty.tar", &bytes, &["--json"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("SYMLINK_UNVERIFIED"), "{stdout}");
+}
+
+#[test]
+fn verify_data_zip_ok_crc_size_and_local_header() {
+    let bytes = build_zip(&[z("a.txt", b"hello"), z("b.txt", b"world!")]);
+    // Default mode: declared only, verify_data null.
+    let (code, stdout, _) = run_unpackvet("ok.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"verify_data\":null"), "{stdout}");
+    assert!(stdout.contains("\"crc\":\"not_checked\""), "{stdout}");
+    // Deep mode: CRC checked, real bytes recorded.
+    let (code, stdout, _) = run_unpackvet("ok.zip", &bytes, &["--json", "--verify-data"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"crc\":\"checked\""), "{stdout}");
+    assert!(stdout.contains("\"sizes\":\"measured\""), "{stdout}");
+    assert!(stdout.contains("\"entries_verified\":2"), "{stdout}");
+    assert!(stdout.contains("\"decompressed_bytes\":11"), "{stdout}");
+    // Tampered stored body: default passes (declared only), deep
+    // mode catches the CRC mismatch.
+    let mut bad = bytes.clone();
+    let pos = bad.windows(5).position(|w| w == b"hello").unwrap();
+    bad[pos] = b'H';
+    let (code, _, _) = run_unpackvet("bad.zip", &bad, &["--json"]);
+    assert_eq!(code, 0);
+    let (code, stdout, _) = run_unpackvet("bad.zip", &bad, &["--json", "--verify-data"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("CRC_MISMATCH"), "{stdout}");
+    assert!(stdout.contains("\"crc\":\"partial\""), "{stdout}");
+    // Declared size lie (stored body longer than declared).
+    let mut e = z("a.txt", b"hello");
+    e.claimed = Some((5, 3));
+    let bytes = build_zip(&[e]);
+    let (code, stdout, _) = run_unpackvet("lie.zip", &bytes, &["--json", "--verify-data"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("SIZE_MISMATCH"), "{stdout}");
+    // Local-header name differs from central directory.
+    let mut bad = build_zip(&[z("a.txt", b"hello")]);
+    bad[30] = b'z'; // first byte of local-header name
+    let (code, stdout, _) = run_unpackvet("lh.zip", &bad, &["--json", "--verify-data"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("LOCAL_HEADER_MISMATCH"), "{stdout}");
+    // Deflate entry verifies; corrupt deflate is DATA_CORRUPT.
+    let mut e = z("a.txt", b"placeholder");
+    e.method = 8;
+    e.data = deflate_stored(b"hello deflate");
+    e.crc_data = Some(b"hello deflate".to_vec());
+    e.claimed = Some((e.data.len() as u64, 13));
+    let bytes = build_zip(&[e]);
+    let (code, stdout, _) = run_unpackvet("defl.zip", &bytes, &["--json", "--verify-data"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"decompressed_bytes\":13"), "{stdout}");
+}
+
+#[test]
+fn verify_data_tar_and_targz_stats() {
+    let bytes = build_tar(&[t("a.txt", b"hello")]);
+    let (code, stdout, _) = run_unpackvet("ok.tar", &bytes, &["--json", "--verify-data"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("\"mode\":\"deep\""), "{stdout}");
+    assert!(stdout.contains("\"sizes\":\"measured\""), "{stdout}");
+    assert!(stdout.contains("\"crc\":\"not_applicable\""), "{stdout}");
+}
+
+#[test]
+fn budget_limits_block_with_finding() {
+    let bytes = build_zip(&[z("a/b/c/d.txt", b"x"), z("e.txt", b"y")]);
+    // Depth budget.
+    let (code, stdout, _) = run_unpackvet("d.zip", &bytes, &["--json", "--max-depth", "2"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("BUDGET_EXCEEDED"), "{stdout}");
+    // Entry-count budget.
+    let (code, stdout, _) = run_unpackvet("d.zip", &bytes, &["--json", "--max-entries=1"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("BUDGET_EXCEEDED"), "{stdout}");
+    // Input-size budget: not read, not a pass.
+    let (code, stdout, _) = run_unpackvet("d.zip", &bytes, &["--json", "--max-input-size", "10"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("BUDGET_EXCEEDED"), "{stdout}");
+    assert!(stdout.contains("\"verdict\":\"block\""), "{stdout}");
+    // Link-count budget.
+    let bytes = build_zip(&[zip_symlink("l1", b"a"), zip_symlink("l2", b"b")]);
+    let (code, stdout, _) = run_unpackvet("l.zip", &bytes, &["--json", "--max-links", "1"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("BUDGET_EXCEEDED"), "{stdout}");
+    // Findings budget: many warnings, cap keeps the report bounded
+    // and blocks instead of silently dropping.
+    let entries: Vec<Z> = (0..50).map(|i| z(&format!("f{i}.exe"), b"x")).collect();
+    let bytes = build_zip(&entries);
+    let (code, stdout, _) = run_unpackvet("many.zip", &bytes, &["--json", "--max-findings", "5"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("BUDGET_EXCEEDED"), "{stdout}");
+    assert_eq!(stdout.matches("\"code\":").count(), 5, "{stdout}");
+    // Report-size budget: rendered JSON fits the cap and blocks.
+    let (code, stdout, _) =
+        run_unpackvet("many.zip", &bytes, &["--json", "--max-report-size", "2048"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.len() <= 2048 + 1, "{} bytes", stdout.len());
+    assert!(stdout.contains("BUDGET_EXCEEDED"), "{stdout}");
+    // Verify-output budget stops deep verification and blocks.
+    let bytes = build_zip(&[z("big.txt", &vec![b'x'; 100_000])]);
+    let (code, stdout, _) = run_unpackvet(
+        "big.zip",
+        &bytes,
+        &["--json", "--verify-data", "--max-verify-output", "1024"],
+    );
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("BUDGET_EXCEEDED"), "{stdout}");
+    assert!(stdout.contains("\"entries_unverified\":1"), "{stdout}");
+    // Time budget: 1 ms against deep verification of a larger entry.
+    let mut e = z("big.txt", b"placeholder");
+    e.method = 8;
+    let body = vec![b'y'; 2_000_000];
+    e.data = deflate_stored(&body);
+    e.crc_data = Some(body);
+    e.claimed = Some((e.data.len() as u64, 2_000_000));
+    let bytes = build_zip(&[e]);
+    let (code, stdout, _) = run_unpackvet(
+        "slow.zip",
+        &bytes,
+        &["--json", "--verify-data", "--time-limit-ms", "1"],
+    );
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("BUDGET_EXCEEDED"), "{stdout}");
 }

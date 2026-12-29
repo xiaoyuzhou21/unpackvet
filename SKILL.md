@@ -67,7 +67,7 @@ and do not extract first and check later.
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "file": "downloads.zip",
   "format": "zip",
   "entries": 128,
@@ -145,7 +145,10 @@ and do not extract first and check later.
 | Code | Default severity | Agent action |
 | ---- | ---------------- | ------------ |
 | `PATH_TRAVERSAL` | critical | Block. Entry escapes the extraction directory (Zip-Slip). |
-| `SYMLINK` | warn; high if target absolute or contains `..` | High: block. Warn: surface it — in ZIP the target is unseen (data region not read), so ZIP symlinks never block. |
+| `SYMLINK` | warn; high if target escapes | High: block. ZIP targets are read from the data region and resolved against the link's directory. |
+| `SYMLINK_UNVERIFIED`/`HARDLINK_UNVERIFIED` | high | Block. Target unreadable/unverifiable — never assumed internal. |
+| `BUDGET_EXCEEDED` | high | Block. Resource budget exceeded; the check did not finish — not a pass. |
+| `LOCAL_HEADER_MISMATCH`/`SIZE_MISMATCH`/`DATA_CORRUPT`/`DATA_UNVERIFIED` | high | Block. Deep-mode (`--verify-data`) data verification failures. |
 | `HARDLINK` | warn; high if target absolute or contains `..` | High: block. Warn: surface it. |
 | `LINK_THROUGH` | high | Block. Entry under a symlinked directory may write through the link. |
 | `SPECIAL_FILE` | high | Block. Device/FIFO/socket node; never extract as root. |

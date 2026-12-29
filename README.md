@@ -42,7 +42,7 @@ strict` be the extraction step.
 
 Drag a ZIP/TAR/gzip archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, legacy-encoding filename mojibake. The app never extracts and never modifies the file (controlled extraction is CLI-only: `unpackvet extract --policy strict`).
 
-**[⬇️ Download the desktop app (v0.3.0, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.3.0)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
+**[⬇️ Download the desktop app (v0.4.0, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.4.0)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
 
 ## Install (one line / let your AI do it / manual)
 
@@ -94,6 +94,15 @@ unpackvet covers two slices of the archive workflow: the
 
 ## Status
 
+v0.4.0 — **ZIP symlink targets really resolved** (escaping or
+unverifiable targets are high and block by default),
+**`check --verify-data` deep verification** (local/central header
+agreement, actual size + CRC32 per entry, real bytes recorded in
+`coverage`/`verify_data`), **resource budgets** (input/entries/
+depth/links/findings/report/time/verify-output; breach =
+`BUDGET_EXCEEDED`, never a silent ok), and a complete
+**upload-sarif Code Scanning example**
+([docs/examples/github-action-sarif.md](docs/examples/github-action-sarif.md)).
 v0.3.0 — **controlled safe extraction** (`unpackvet extract
 <archive> --to <dir> --policy strict`: vets itself first, hard
 refusals for traversal/absolute paths/link restoration/device/
@@ -242,7 +251,7 @@ can waive**:
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.3.0
+- uses: xiaoyuzhou21/unpackvet@v0.4.0
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -252,6 +261,11 @@ can waive**:
 The action downloads the release binary for the runner platform,
 verifies it against `SHA256SUMS.txt`, runs the gate, exposes
 `verdict`/`exit-code` outputs, and fails the step on exit 1/2.
+Note: `sarif-file` only writes SARIF onto the runner — **you must add
+a `github/codeql-action/upload-sarif` step** for alerts to reach
+GitHub Code Scanning. Full bilingual example (permissions and
+`if: always()` included):
+[docs/examples/github-action-sarif.md](docs/examples/github-action-sarif.md).
 
 ### Example (human output, real capture)
 
@@ -299,7 +313,7 @@ unpackvet check examples/evil.zip --json --lang en
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -389,8 +403,9 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 | -------------------------- | -------- | ------------------------------------------------------------------------------- |
 | `PATH_TRAVERSAL`           | critical | Entry path contains `..` segments that escape the extraction directory (Zip-Slip). |
 | `ABSOLUTE_PATH`            | high     | Entry path is absolute (`/etc/...`, `C:\...`, `\\share\...`).                   |
-| `SYMLINK`                  | warn, **high** if the target is absolute or contains `..` | Symlink entry. In ZIP the target lives in the data region, which unpackvet does not read, so ZIP symlinks are always `warn` (target unseen, never blocking). |
-| `HARDLINK`                 | warn, **high** if the target is absolute or contains `..` | Hardlink entry. |
+| `SYMLINK` | warn, **high** if the target escapes | Symlink entry. ZIP targets are really read from the data region (stored/deflate, CRC-verified) and `..` is resolved against the link's directory: escaping targets (absolute/drive/above the root) are high and block by default; in-archive targets warn. |
+| `SYMLINK_UNVERIFIED` / `HARDLINK_UNVERIFIED` | high | Link target unreadable/unverifiable (encrypted, unsupported method, corrupt, over limits, or empty TAR linkname): never assumed internal; treated as escaping and blocks by default. |
+| `HARDLINK` | warn, **high** if the target escapes | Hardlink entry (target resolved from the archive root). |
 | `LINK_THROUGH`             | high   | Entry sits under a symlinked directory; extraction may write through the link, outside the archive (order-independent). |
 | `SPECIAL_FILE`             | high   | Special file: character/block device or FIFO (TAR typeflag or ZIP unix mode), plus socket in ZIP. Extraction may create device/pipe nodes. |
 | `SETUID`                   | high   | Entry carries setuid/setgid bits; running it after extraction may escalate privileges. |
@@ -410,6 +425,9 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 | `WINDOWS_RESERVED`         | warn     | Name is a Windows reserved device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`), contains Windows-illegal characters, or ends in a space/dot Windows will strip (a trailing space on the stem counts too, e.g. `con .txt`). |
 | `BIDI_SPOOF`               | high     | Name contains bidirectional-text controls (U+202A–U+202E, U+2066–U+2069, e.g. RTLO) that can visually swap the displayed extension. Direction marks U+200E/U+200F are not flagged — they are normal in RTL-language filenames. |
 | `CONTROL_CHARS`            | high     | Name contains control characters (e.g. ESC) — terminal-escape injection when listed, and an illegal/odd name after extraction. |
+| `LOCAL_HEADER_MISMATCH` | high (`--verify-data`) | ZIP local header disagrees with the central directory (name/method/encryption/CRC/sizes); different tools may extract different contents (parser-differential smuggle). |
+| `SIZE_MISMATCH` / `DATA_CORRUPT` / `DATA_UNVERIFIED` | high (`--verify-data`) | Actual decompressed size differs from declared / deflate stream corrupt or trailing bytes / method cannot be deep-verified. |
+| `BUDGET_EXCEEDED` | high | Resource budget exceeded (input/entries/depth/links/findings/report size/time/verify output): the over-limit part was not fully checked; truncation/stop is stated and blocks — never a silent ok. |
 | `ENCODING_LEGACY`          | warn     | ZIP entry name is non-ASCII without the UTF-8 flag (or flagged UTF-8 but not valid UTF-8); unpackvet guesses GBK/Big5/Shift_JIS/EUC-KR heuristically, names the guess in the message, and shows the decoded result as `entry`/`preview`. A valid UTF-8 name that merely lacks the flag is also flagged, worded as such — a known false-positive shape. The guess can be wrong for short names valid in several encodings. |
 
 ## Limitations (read this before trusting a verdict)
@@ -431,12 +449,24 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
   bzip2/xz/zstd TAR, RAR and 7z remain unsupported
   (`UNSUPPORTED_FORMAT`, exit `2`), including as nested archives
   (reported unchecked, never passed).
-- **ZIP checking reads the central directory; nested bodies and
-  extraction verify the bytes.** In `check`, top-level ZIP entry
-  sizes/ratios are the *declared* directory values and top-level
-  CRCs are not verified (`coverage.crc: "not_checked"`) — except
-  nested-archive entries, whose bodies are read and CRC-verified
-  for recursion. `extract` verifies every entry's actual size and
+- **ZIP checking reads the central directory by default;
+  `--verify-data` verifies the bytes.** In default `check`, top-level
+  ZIP entry sizes/ratios are the *declared* directory values and
+  top-level CRCs are not verified (`coverage.crc: "not_checked"`,
+  `verify_data: null`) — except nested-archive entries, whose bodies
+  are read and CRC-verified for recursion, and symlink targets, which
+  are read from the data region to judge escape (unreadable targets
+  report `SYMLINK_UNVERIFIED`, high). With `--verify-data` (deep
+  mode) every entry's local header is checked against the central
+  directory and its data is actually decompressed (stored/deflate,
+  streamed, never written or stored) to verify size and CRC32;
+  TAR/tar.gz/gzip record real bytes read/decompressed. The report's
+  `coverage` (`crc: "checked"/"partial"`,
+  `sizes: "measured"/"measured_partial"`) and `verify_data`
+  (verified/unverified counts, real bytes) state exactly what was
+  checked; encrypted entries and unsupported methods count as
+  unverified (high), never as verified. `extract` verifies every
+  entry's actual size and
   CRC32 while writing and refuses local/central mismatches, so a
   crafted archive cannot extract different bytes than declared
   within the limits. Nested-archive detection inside ZIP/TAR is
@@ -452,6 +482,15 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 - **Hard limits:** archives over 2 GiB, over 1,000,000 entries, or
   with a filename/link target over 64 KiB are refused (exit `2`).
   Multi-disk (split) ZIPs are not supported.
+- **Resource budget (check):** input size, entry count, path depth,
+  link count, finding count, report size, wall-clock time and
+  deep-verification output are all capped (defaults follow the
+  `--policy` preset, strict tightest) and overridable via
+  `--max-input-size`, `--max-entries`, `--max-depth`, `--max-links`,
+  `--max-findings`, `--max-report-size`,
+  `--time-limit`/`--time-limit-ms`, `--max-verify-output`. Any breach
+  is a high `BUDGET_EXCEEDED` and blocks (truncation/stop is stated);
+  an unfinished check is never reported as a pass.
 - **Terminal injection is flagged and escaped in the human report:**
   names containing control characters trip `CONTROL_CHARS` (high)
   and bidi controls trip `BIDI_SPOOF` (high); the human report

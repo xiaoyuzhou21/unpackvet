@@ -36,8 +36,8 @@
 use crate::inflate;
 use crate::{
     human_size, inspect_full, is_absolute_path, json_str, pick, read_archive_once, reread_handle,
-    sanitize_terminal, zip_local_data_range, Cli, Entry, Finding, Lang, NestedBudget, NestedOpts,
-    Policy, Report, Severity, VERSION, WINDOWS_RESERVED,
+    sanitize_terminal, zip_local_data_range, Budget, Cli, Entry, Finding, InspectOpts, Lang,
+    NestedOpts, Policy, Report, RunState, Severity, VERSION, WINDOWS_RESERVED,
 };
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -221,7 +221,7 @@ impl Limits {
 
 /// Byte size: plain bytes, or K/M/G/T and KiB/MiB/GiB/TiB suffixes
 /// (all binary, 1024-based).
-fn parse_size(v: &str) -> Option<u64> {
+pub(crate) fn parse_size(v: &str) -> Option<u64> {
     let v = v.trim();
     let lower = v.to_ascii_lowercase();
     let (num, mult) = [
@@ -1649,15 +1649,22 @@ fn extract_inner(opts: &ExtractOpts) -> Outcome {
         Err(e) => return Outcome::failed("unknown", String::new(), e),
     };
     let archive_sha256 = sha256_hex(&data);
-    let mut budget = NestedBudget::new();
+    // Extract's own limits govern; the check budget stays
+    // permissive here so gate behaviour does not change.
+    let inspect_opts = InspectOpts {
+        nested: opts.nested,
+        verify_data: false,
+        budget: Budget::permissive(),
+    };
+    let mut state = RunState::new(&inspect_opts.budget);
     let (mut report, entries) = match inspect_full(
         &opts.file,
         &data,
         max_ratio,
         lang,
-        opts.nested,
+        &inspect_opts,
         0,
-        &mut budget,
+        &mut state,
     ) {
         Ok(v) => v,
         Err(e) => return Outcome::failed("unknown", archive_sha256, e),
@@ -2482,7 +2489,12 @@ mod tests {
             .unwrap()
             .is_empty());
         assert!(normalize_components("CON.txt", Policy::Strict, Lang::En).is_err());
+        // On Windows itself reserved names are refused under every
+        // policy; elsewhere only strict/windows policies refuse them.
+        #[cfg(not(windows))]
         assert!(normalize_components("CON.txt", Policy::Default, Lang::En).is_ok());
+        #[cfg(windows)]
+        assert!(normalize_components("CON.txt", Policy::Default, Lang::En).is_err());
         assert_eq!(parse_size("512MiB"), Some(512 * 1024 * 1024));
         assert_eq!(parse_size("1024"), Some(1024));
         assert_eq!(parse_size("2G"), Some(2 * 1024 * 1024 * 1024));

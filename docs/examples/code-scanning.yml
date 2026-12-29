@@ -1,0 +1,35 @@
+# unpackvet + upload-sarif -> GitHub Code Scanning.
+# Copy to .github/workflows/ and adjust `path`.
+# 说明见 github-action-sarif.md（中英）/ See github-action-sarif.md.
+name: unpackvet code scanning
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write # required by upload-sarif
+
+jobs:
+  vet-archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Vet archive with unpackvet
+        id: unpackvet
+        uses: xiaoyuzhou21/unpackvet@v0.4.0
+        with:
+          path: dist/release.tar.gz
+          policy: strict-ci
+          sarif-file: unpackvet.sarif
+
+      # Without this upload step, no Code Scanning alerts are created.
+      - name: Upload SARIF to Code Scanning
+        if: always() && hashFiles('unpackvet.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: unpackvet.sarif
+          category: unpackvet

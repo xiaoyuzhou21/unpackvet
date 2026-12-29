@@ -1,12 +1,12 @@
 # unpackvet archive-check/1 规范 / Archive Check Specification
 
-> 状态 / Status：**archive-check/1**，对应 unpackvet v0.3.x（check 契约；`extract` 为 v0.3.0 新增的显式命令，不在本规范内）
+> 状态 / Status：**archive-check/1**，对应 unpackvet v0.4.x（check 契约；`extract` 为 v0.3.0 新增的显式命令，不在本规范内）
 > 现行契约，本页为公开注册表。finding 编号一经发布**永不复用、
 > 永不改义**；JSON 字段只增不改名；破坏性变更升大版本
 > （archive-check/2）并保留旧文。README 的检查项表与本页同步
 > 维护，不一致时以本页 + 实现为准并欢迎提 issue。
 >
-> **archive-check/1**, the current unpackvet v0.3.x check contract (`extract`, added in v0.3.0, is a separate explicit command outside this spec).
+> **archive-check/1**, the current unpackvet v0.4.x check contract (`extract`, added in v0.3.0, is a separate explicit command outside this spec).
 > Finding codes are never reused or redefined; JSON fields are
 > additive only; breaking changes bump the major version.
 
@@ -55,14 +55,18 @@ unpackvet check suspicious.tar.gz --fail-on warn   # 更严门禁 / stricter gat
 | `BIDI_SPOOF` | high | 文件名含双向文本控制符（U+202A–U+202E、U+2066–U+2069），可视觉调换扩展名；U+200E/U+200F 不报 / bidi control chars in name |
 | `CONTROL_CHARS` | high | 文件名含控制字符（如 ESC），终端列出可注入转义序列 / control chars in name |
 | `UNSUPPORTED_FORMAT` | high，退出码 2 | bzip2/xz/zstd 压缩 TAR、RAR、7z 等明确报告，不假装检查过 / unsupported format, reported not passed |
-| `SYMLINK` | warn；目标绝对或含 `..` 时 high | 符号链接条目（ZIP 链接目标在数据区、不读，故 ZIP 恒 warn）/ symlink entry |
-| `HARDLINK` | warn；目标绝对或含 `..` 时 high | 硬链接条目 / hardlink entry |
+| `SYMLINK` | warn；目标逃逸包外时 high | 符号链接条目（ZIP 目标真读数据区解析、按链接目录解析 `..`）/ symlink entry, ZIP target read from data region |
+| `SYMLINK_UNVERIFIED` / `HARDLINK_UNVERIFIED` | high | 链接目标读不出/无法验证，不假定指向包内 / link target unverifiable, treated as escaping |
+| `HARDLINK` | warn；目标逃逸包外时 high | 硬链接条目 / hardlink entry |
 | `GZIP_INNER_UNKNOWN` | warn | 单文件 gzip 内层不明：整流已校验、大小已实测，只体检了外层，内层内容未查 / gzip inner type unknown; stream verified and size measured, outer layer only |
 | `LONG_PATH` | warn | 路径 > 260 字符或单段 > 255，Windows 解压可能失败 / over-long path |
 | `EXECUTABLE` | warn | 可执行/脚本类型（`.exe`、`.bat`、`.sh` 等），值得看一眼、不等于有害 / executable entry |
 | `NESTED_ARCHIVE` | 已递归查 info；未查 warn | 条目本身是压缩包，默认递归体检、内层发现以「外层!内层」路径合并；warn 表示读不了/不支持/加密或 `--no-nested` / nested archive, checked recursively by default (info) or unchecked (warn) |
 | `NESTED_LIMIT` | warn | 嵌套包超递归限额（深度 3 / 单包 64 MiB / 总量 256 MiB / 128 个）未查，防递归炸弹 / nested archive over recursion limits, unchecked |
-| `CRC_MISMATCH` | high | 嵌套 ZIP 条目 CRC32 与内容对不上 / nested ZIP entry CRC32 mismatch |
+| `CRC_MISMATCH` | high | ZIP 条目 CRC32 与内容对不上（嵌套递归或 `--verify-data` 深度校验）/ ZIP entry CRC32 mismatch |
+| `LOCAL_HEADER_MISMATCH` | high | `--verify-data`：ZIP 本地头与中央目录不一致 / local vs central header mismatch (deep mode) |
+| `SIZE_MISMATCH` / `DATA_CORRUPT` / `DATA_UNVERIFIED` | high | `--verify-data`：实际大小≠声明 / 数据流损坏 / 方法不支持深度校验 / deep-mode size, corruption, unverifiable method |
+| `BUDGET_EXCEEDED` | high | 资源预算超限（输入/条目/深度/链接/发现/报告/时间/校验输出），超限部分未查完、阻断 / resource budget exceeded, blocked |
 | `UNSUPPORTED_ENTRY` | warn | 不认识的条目类型（如 TAR 稀疏文件）/ unrecognised entry type |
 | `DUPLICATE_ENTRY` | warn | 同一条目路径出现多次，后者静默覆盖前者 / duplicate entry path |
 | `WINDOWS_RESERVED` | warn | Windows 保留设备名、非法字符、或以空格/点结尾 / Windows-reserved or illegal name |
@@ -79,7 +83,9 @@ unpackvet check suspicious.tar.gz --fail-on warn   # 更严门禁 / stricter gat
 `declared_only`/`measured_stream`/`partial`/`not_applicable`/`none`；
 `nested_archives` 为 `checked`/`partial`/`not_checked`）、
 `fail_on`（本次门禁阈值）、`policy`（策略预设）、
-`nested`（`checked`/`unchecked` 计数）、条目统计与 `findings[]`（每条含
+`nested`（`checked`/`unchecked` 计数）、`verify_data`（默认 `null`；
+`--verify-data` 深度模式为已验/未验条目数与实际读取/解压字节）、
+条目统计与 `findings[]`（每条含
 `code`、`severity`、`entry` 与本地化说明；`ENCODING_LEGACY`
 另带推测编码解码的 `preview` 与 `encoding` 审计字段）。JSON
 字段名恒英文，值随 `--lang zh|en`。完整字段以 README 的
@@ -104,11 +110,12 @@ MCP 工具 `check_archive`（可选 `fail_on`/`policy`/`nested`/
 
 ## 诚实边界 / Honest limits
 
-- 只看结构，不查文件内容恶意性（ZIP 符号链接目标、加密条目
-  内容看不到；嵌套包默认递归查结构，超限/读不了的如实报未查，
-  见上表与 `coverage`）。顶层 ZIP 只查中央目录声明值、不验 CRC
-  （嵌套体读出并验 CRC）；TAR 大小是声明值；gzip/tar.gz 大小是
-  实测解压流、CRC 已校验。ZIP/TAR 内嵌套包靠扩展名+魔数识别，
+- 只看结构，不查文件内容恶意性（加密条目内容看不到；嵌套包默认
+  递归查结构，超限/读不了的如实报未查，见上表与 `coverage`）。
+  默认顶层 ZIP 只查中央目录声明值、不验 CRC（嵌套体与符号链接目标
+  读出并验 CRC）；`--verify-data` 深度模式逐条验本地头一致性、
+  实际大小与 CRC，`coverage`/`verify_data` 明示。TAR 大小默认是
+  声明值（深度模式实测）；gzip/tar.gz 大小是实测解压流、CRC 已校验。ZIP/TAR 内嵌套包靠扩展名+魔数识别，
   伪装成非压缩包名字的内层包不递归。
 - `.tar.gz`/`.tgz` 全量体检（内存流式解压、不落盘；尾部垃圾/
   拼接第二归档拒绝，退出码 2；解压流 4 GiB 上限）。bzip2/xz/

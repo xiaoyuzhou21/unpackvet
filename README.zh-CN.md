@@ -34,7 +34,7 @@ CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入�
 
 把 ZIP / TAR / tar.gz 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码文件名乱码。App 只读、永不解压落盘、不改原文件（受控解压仅 CLI：`unpackvet extract --policy strict`）。
 
-**[⬇️ 下载桌面 App（v0.3.0，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.3.0)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
+**[⬇️ 下载桌面 App（v0.4.0，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.4.0)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
 
 ## 安装（一键 / 让 AI 装 / 手动）
 
@@ -79,6 +79,12 @@ unpackvet 覆盖压缩包工作流的两个切片：**解压前检查**（`check
 
 ## 状态
 
+v0.4.0——**ZIP 符号链接目标真解析**（逃逸或无法验证均为高级别、
+默认阻断）、**`check --verify-data` 深度校验**（本地头/中央目录
+一致性、逐条实际大小+CRC32，真实字节记入 `coverage`/`verify_data`）、
+**资源预算**（输入/条目/深度/链接/发现/报告/时间/校验输出，超限报
+`BUDGET_EXCEEDED` 绝不假 ok）、**upload-sarif 进 Code Scanning
+完整示例**（[docs/examples/github-action-sarif.md](docs/examples/github-action-sarif.md)）。
 v0.3.0——**受控安全解压**（`unpackvet extract <包> --to <目录>
 --policy strict`：自己先体检，硬拒绝穿越/绝对路径/链接恢复/设备/
 FIFO/setuid/加密/重名，限条目数/总大小/单文件/深度，默认不覆盖，
@@ -204,7 +210,7 @@ unpackvet extract release.tar.gz --to ./out --policy strict --json
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.3.0
+- uses: xiaoyuzhou21/unpackvet@v0.4.0
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -213,6 +219,10 @@ unpackvet extract release.tar.gz --to ./out --policy strict --json
 
 Action 按 runner 平台下载 Release 二进制、用 `SHA256SUMS.txt` 校验、
 跑门禁、输出 `verdict`/`exit-code`，退出码 1/2 时让步骤失败。
+注意：`sarif-file` 只是把 SARIF 写到 runner 上，**必须再加
+`github/codeql-action/upload-sarif` 步骤**才会进 GitHub Code Scanning；
+完整示例（中英，含权限与 `if: always()` 要点）见
+[docs/examples/github-action-sarif.md](docs/examples/github-action-sarif.md)。
 
 ### 示例（人类可读输出，真实捕获）
 
@@ -255,7 +265,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -336,8 +346,9 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
 | -------------------------- | ------ | ------------------------------------------------------------------------ |
 | `PATH_TRAVERSAL`           | critical | 条目路径含 `..` 段、会逃出解压目录（Zip-Slip）。                      |
 | `ABSOLUTE_PATH`            | high   | 条目路径为绝对路径（`/etc/...`、`C:\...`、`\\share\...`）。             |
-| `SYMLINK`                  | warn，目标为绝对路径或含 `..` 时 **high** | 符号链接条目。ZIP 里链接目标在数据区，unpackvet 不读数据区，故 ZIP 符号链接恒为 `warn`（看不到指向哪，不拦截）。 |
-| `HARDLINK`                 | warn，目标为绝对路径或含 `..` 时 **high** | 硬链接条目。                                     |
+| `SYMLINK`                  | warn，目标逃逸包外时 **high** | 符号链接条目。ZIP 目标会真读数据区解析（stored/deflate、CRC 校验），按链接所在目录解析 `..`：逃逸（绝对路径/盘符/跳出包根）为 high 并默认阻断，指向包内为 warn。 |
+| `SYMLINK_UNVERIFIED` / `HARDLINK_UNVERIFIED` | high | 链接目标读不出/无法验证（加密、不支持的压缩方法、数据损坏、超限，或 TAR 链接名为空）：不假定指向包内，按逃逸处理并默认阻断。 |
+| `HARDLINK`                 | warn，目标逃逸包外时 **high** | 硬链接条目（目标按包根解析）。                                     |
 | `LINK_THROUGH`             | high   | 条目位于符号链接目录之下，解压时可能顺着链接写到包外（与条目顺序无关地判定）。 |
 | `SPECIAL_FILE`             | high   | 特殊文件：字符/块设备、FIFO（TAR typeflag 或 ZIP unix 模式声明），ZIP 还含 socket。解压可能创建设备/管道节点。 |
 | `SETUID`                   | high   | 条目带 setuid/setgid 权限位，解压后运行可能提权。 |
@@ -357,6 +368,9 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
 | `WINDOWS_RESERVED`         | warn   | 文件名是 Windows 保留设备名（`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`）、含 Windows 非法字符，或以 Windows 会剥掉的空格/点结尾（词干尾空格也算，如 `con .txt`）。 |
 | `BIDI_SPOOF`               | high   | 文件名含双向文本控制符（U+202A–U+202E、U+2066–U+2069，如 RTLO），能把显示的扩展名视觉调换。方向标记 U+200E/U+200F 不报——在 RTL 语言文件名里是正常用法。 |
 | `CONTROL_CHARS`            | high   | 文件名含控制字符（如 ESC）——在终端列出时可注入转义序列，解压后也是非法/怪异名字。 |
+| `LOCAL_HEADER_MISMATCH`    | high（`--verify-data`） | ZIP 本地头与中央目录不一致（名字/方法/加密标志/CRC/大小），不同工具可能解出不同内容（解析差异走私）。 |
+| `SIZE_MISMATCH` / `DATA_CORRUPT` / `DATA_UNVERIFIED` | high（`--verify-data`） | 实际解压大小与声明不一致 / deflate 流损坏或有尾随字节 / 压缩方法不支持深度校验。 |
+| `BUDGET_EXCEEDED`          | high   | 资源预算超限（输入/条目/深度/链接/发现数/报告大小/时间/深度校验输出）：超限部分没查完，截断或停止并阻断，绝不假 ok。 |
 | `ENCODING_LEGACY`          | warn   | ZIP 条目名非 ASCII 且没标 UTF-8（或标了 UTF-8 却不是合法 UTF-8）；unpackvet 启发式推测 GBK/Big5/Shift_JIS/EUC-KR，消息里报推测编码，解码结果以 `entry`/`preview` 展示。合法 UTF-8 名只是漏标也会被报、但会明说——这是已知误报形态。短名在几种编码里都成立时推测可能猜错。 |
 
 ## 限制（相信结论前先读）
@@ -373,10 +387,18 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
   时报 `GZIP_INNER_UNKNOWN`（warn）。bzip2/xz/zstd 压缩 TAR、
   RAR、7z 仍不支持（`UNSUPPORTED_FORMAT`，退出码 `2`），
   作为嵌套包时同样报未查、绝不放行。
-- **ZIP 体检查中央目录声明值；嵌套体与解压验实际字节。**
-  `check` 时顶层 ZIP 条目大小/比例是目录声明值、顶层 CRC 不验
-  （`coverage.crc: "not_checked"`）——嵌套包条目除外，其内容会被
-  读出并验 CRC 供递归。`extract` 写入时逐条验实际大小与 CRC32，
+- **ZIP 默认体检看中央目录声明值；`--verify-data` 验实际字节。**
+  默认 `check` 时顶层 ZIP 条目大小/比例是目录声明值、顶层 CRC 不验
+  （`coverage.crc: "not_checked"`，`verify_data: null`）——嵌套包条目
+  除外，其内容会被读出并验 CRC 供递归；符号链接目标也会真读数据区
+  解析逃逸（读不出报 `SYMLINK_UNVERIFIED` high）。加 `--verify-data`
+  进入深度模式：逐条核对本地头/中央目录一致性、实际解压大小与
+  CRC32（stored/deflate 流式解压、不落盘、不存内容），TAR/tar.gz/gzip
+  记录真实读取/解压字节；报告 `coverage`（`crc: "checked"/"partial"`、
+  `sizes: "measured"/"measured_partial"`）与 `verify_data`
+  （已验/未验条目数、实际读取与解压字节）明示验了什么。加密条目与
+  不支持的压缩方法在深度模式下记为未验（high），不假装验过。
+  `extract` 写入时逐条验实际大小与 CRC32，
   本地头/中央目录不一致就拒绝，精心构造的包也解不出与声明
   不同的字节（限额内）。ZIP/TAR 内嵌套包靠条目名扩展名 + 内容
   魔数确认来识别；伪装成非压缩包名字的内层包不会被递归
@@ -387,6 +409,13 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
   stored/deflate、不支持加密条目。
 - **硬上限：** 超过 2 GiB、超过 1,000,000 个条目、文件名/链接目标
   超过 64 KiB 的包会被拒绝（退出码 `2`）。不支持分卷 ZIP。
+- **资源预算（check）：** 输入大小、条目数、路径深度、链接数、发现
+  数量、报告大小、墙钟时间、深度校验解压输出都有上限（默认随
+  `--policy` 预设，strict 最紧），可用 `--max-input-size`、
+  `--max-entries`、`--max-depth`、`--max-links`、`--max-findings`、
+  `--max-report-size`、`--time-limit`/`--time-limit-ms`、
+  `--max-verify-output` 覆盖。超限一律报 high 级 `BUDGET_EXCEEDED`
+  并阻断（报告截断/校验停止都会明说），绝不把没查完说成通过。
 - **终端注入会报、且人类报告会转义：** 含控制字符的文件名触发
   `CONTROL_CHARS`（high）、双向控制符触发 `BIDI_SPOOF`（high）；
   人类报告把控制/双向控制字符转义成 `\u{001B}` 形式显示，

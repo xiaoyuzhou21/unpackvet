@@ -10,6 +10,50 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-29
+
+### Added
+
+- **ZIP symlink targets are really resolved.** The target is read
+  from the entry data region (stored/deflate, CRC-verified, capped)
+  and `..` is resolved against the link's own directory: escaping
+  targets (absolute, drive, above the archive root, including
+  dip-out-and-back-in) are high `SYMLINK` and block at the default
+  `--fail-on high`; in-archive targets warn. Targets that cannot be
+  read or verified (encrypted, unsupported method, corrupt,
+  oversize, aggregate cap, or an empty TAR linkname) are high
+  `SYMLINK_UNVERIFIED` / `HARDLINK_UNVERIFIED` — never assumed
+  internal. (Behaviour change: a ZIP symlink to `/etc/passwd`
+  previously warned and passed; it now blocks.)
+- **`unpackvet check --verify-data` deep verification.** Per ZIP
+  entry: local header vs central directory agreement
+  (`LOCAL_HEADER_MISMATCH`), actual decompressed size
+  (`SIZE_MISMATCH`) and CRC32 (`CRC_MISMATCH`), streamed
+  stored/deflate decompression with nothing written or stored;
+  corrupt streams are `DATA_CORRUPT`, unsupported methods
+  `DATA_UNVERIFIED`, encrypted entries count as unverified.
+  TAR/tar.gz/gzip record real bytes read/decompressed. The report
+  states exactly what was verified via `coverage`
+  (`crc: checked|partial`, `sizes: measured|measured_partial`) and
+  the new `verify_data` object (verified/unverified counts, real
+  `bytes_read`/`decompressed_bytes`; `null` in default mode, which
+  is unchanged).
+- **Resource budgets for `check`.** Input size, entry count, path
+  depth, link count, finding count, report size, wall-clock time
+  and deep-verification output are capped (defaults follow the
+  `--policy` preset, strict tightest; overridable via
+  `--max-input-size`, `--max-entries`, `--max-depth`, `--max-links`,
+  `--max-findings`, `--max-report-size`,
+  `--time-limit`/`--time-limit-ms`, `--max-verify-output`). Any
+  breach is a high `BUDGET_EXCEEDED` and blocks; truncation or
+  early stop is stated, never a silent ok.
+- **Complete upload-sarif example** (bilingual,
+  `docs/examples/github-action-sarif.md` + copyable
+  `docs/examples/code-scanning.yml`): the Action writing SARIF does
+  not reach Code Scanning without the
+  `github/codeql-action/upload-sarif` step, `security-events: write`
+  permission and `if: always()` upload.
+
 ## [0.3.0] — 2026-12-29
 
 ### Added

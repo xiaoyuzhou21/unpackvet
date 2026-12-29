@@ -27,6 +27,7 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub(crate) const DEFAULT_MAX_RATIO: f64 = 100.0;
@@ -307,6 +308,10 @@ struct Entry {
     /// setuid/setgid 位：解压后运行可能提权。
     setuid: bool,
     link_target: Option<String>,
+    /// Link target could not be read/verified (ZIP data region
+    /// unreadable, encrypted, unsupported method, oversize, or an
+    /// empty TAR linkname): reported high, never assumed internal.
+    link_target_unknown: bool,
     encrypted: bool,
     compressed: u64,
     uncompressed: u64,
@@ -418,6 +423,137 @@ impl NestedBudget {
     }
 }
 
+/// Resource budget for one check run: hard ceilings so a hostile
+/// archive cannot make the gate itself burn unbounded CPU, memory
+/// or output. Exceeding any ceiling is a high BUDGET_EXCEEDED
+/// finding (never a silent ok). Defaults follow the policy preset;
+/// every ceiling has a CLI override. A time limit of 0 disables
+/// the wall-clock ceiling (the other ceilings still apply).
+#[derive(Clone, Copy)]
+pub(crate) struct Budget {
+    pub max_input_bytes: u64,
+    pub max_entries: u64,
+    pub max_depth: u32,
+    pub max_links: u64,
+    pub max_findings: u64,
+    pub max_report_bytes: u64,
+    pub time_limit_ms: u64,
+    pub max_verify_output: u64,
+}
+
+impl Budget {
+    pub(crate) fn for_policy(policy: Policy) -> Budget {
+        match policy {
+            Policy::Strict | Policy::StrictCi | Policy::Agent => Budget {
+                max_input_bytes: MAX_FILE_BYTES,
+                max_entries: 100_000,
+                max_depth: 32,
+                max_links: 10_000,
+                max_findings: 2_000,
+                max_report_bytes: 4 * 1024 * 1024,
+                time_limit_ms: 30_000,
+                max_verify_output: 1024 * 1024 * 1024,
+            },
+            Policy::Release => Budget {
+                max_input_bytes: MAX_FILE_BYTES,
+                max_entries: 200_000,
+                max_depth: 32,
+                max_links: 10_000,
+                max_findings: 2_000,
+                max_report_bytes: 4 * 1024 * 1024,
+                time_limit_ms: 60_000,
+                max_verify_output: 2 * 1024 * 1024 * 1024,
+            },
+            _ => Budget {
+                max_input_bytes: MAX_FILE_BYTES,
+                max_entries: MAX_ENTRIES,
+                max_depth: 64,
+                max_links: 100_000,
+                max_findings: 10_000,
+                max_report_bytes: 16 * 1024 * 1024,
+                time_limit_ms: 120_000,
+                max_verify_output: 4 * 1024 * 1024 * 1024,
+            },
+        }
+    }
+    /// Effectively unbounded (extract's own limits govern there;
+    /// the gate inside extract must not change behaviour).
+    pub(crate) fn permissive() -> Budget {
+        Budget {
+            max_input_bytes: MAX_FILE_BYTES,
+            max_entries: MAX_ENTRIES,
+            max_depth: u32::MAX,
+            max_links: u64::MAX,
+            max_findings: u64::MAX,
+            max_report_bytes: u64::MAX,
+            time_limit_ms: 0,
+            max_verify_output: u64::MAX,
+        }
+    }
+}
+
+/// Options threaded through inspection (top level + nested).
+#[derive(Clone, Copy)]
+pub(crate) struct InspectOpts {
+    pub nested: NestedOpts,
+    /// Deep mode: read entry data, verify local/central agreement,
+    /// actual decompressed size and CRC32 (ZIP), stream sizes
+    /// (TAR/tar.gz/gzip). Default off; default check is unchanged.
+    pub verify_data: bool,
+    pub budget: Budget,
+}
+
+impl InspectOpts {
+    pub(crate) fn new(nested: NestedOpts, policy: Policy) -> InspectOpts {
+        InspectOpts {
+            nested,
+            verify_data: false,
+            budget: Budget::for_policy(policy),
+        }
+    }
+}
+
+/// Mutable per-run state shared across nesting levels: nested
+/// budget, wall-clock deadline and cumulative verify-data totals,
+/// so recursion cannot reset the ceilings.
+pub(crate) struct RunState {
+    nested: NestedBudget,
+    deadline: Option<Instant>,
+    verify_output_used: u64,
+    time_exceeded_reported: bool,
+}
+
+impl RunState {
+    pub(crate) fn new(budget: &Budget) -> RunState {
+        RunState {
+            nested: NestedBudget::new(),
+            deadline: if budget.time_limit_ms > 0 {
+                Some(Instant::now() + Duration::from_millis(budget.time_limit_ms))
+            } else {
+                None
+            },
+            verify_output_used: 0,
+            time_exceeded_reported: false,
+        }
+    }
+    fn over_time(&self) -> bool {
+        self.deadline.is_some_and(|d| Instant::now() >= d)
+    }
+}
+
+/// What `--verify-data` actually read and verified, so the report
+/// records real bytes instead of declared numbers.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VerifyStats {
+    pub entries_verified: u64,
+    pub entries_unverified: u64,
+    /// Compressed bytes actually read from entry data regions
+    /// (whole-archive bytes for TAR/tar.gz/gzip streams).
+    pub bytes_read: u64,
+    /// Decompressed bytes actually produced and CRC/size-checked.
+    pub decompressed_bytes: u64,
+}
+
 pub(crate) struct Report {
     file: String,
     format: &'static str, // zip | tar | tar.gz | gzip | unsupported | unknown
@@ -435,6 +571,8 @@ pub(crate) struct Report {
     /// Nested archives recursively checked / left unchecked.
     nested_checked: u64,
     nested_unchecked: u64,
+    /// Deep-mode (--verify-data) accounting; None in default mode.
+    verify: Option<VerifyStats>,
 }
 
 impl Report {
@@ -487,7 +625,7 @@ const HELP_ZH: &str = "\
 unpackvet — 解压前体检 + 受控安全解压（Archive preflight & safe extract）
 
 用法:
-  unpackvet check <文件> [--json|--sarif] [--policy 预设] [--max-ratio N] [--fail-on 级别] [--no-nested] [--nested-depth N] [--lang zh|en]
+  unpackvet check <文件> [--json|--sarif] [--policy 预设] [--verify-data] [--max-ratio N] [--fail-on 级别] [--no-nested] [--nested-depth N] [预算上限…] [--lang zh|en]
   unpackvet extract <文件> --to <目录> [--policy strict] [--overwrite] [--json] [--max-files N] [--max-total-size 大小] [--max-file-size 大小] [--max-depth N] [--no-nested] [--lang zh|en]
   unpackvet mcp [--lang zh|en]   MCP 服务器（stdio，只读工具 check_archive）
   unpackvet --help [--lang zh|en]
@@ -533,6 +671,23 @@ extract（显式 opt-in，受控安全解压）:
                   显式 --fail-on/--max-ratio 优先于预设）
   --max-ratio N   解压膨胀比上限，超过视为疑似解压炸弹（默认随预设，default 为 100，strict 为 50）
   --fail-on 级别  达到该级别即未通过/退出码 1：info|warn|high|critical（默认随预设，default 为 high，strict 为 warn）
+  --verify-data   深度校验：逐条核对 ZIP 本地头与中央目录一致性、实际
+                  解压大小与 CRC32（stored/deflate 流式解压、不落盘），
+                  TAR/tar.gz/gzip 记录真实读取/解压字节；coverage 与
+                  verify_data 字段明示验了什么、没验什么。默认不开启，
+                  默认模式不变（ZIP 只看中央目录声明值）
+  --max-input-size 大小  输入预算（默认 2GiB；超限不读入、报 BUDGET_EXCEEDED）
+  --max-entries N 条目数预算（默认 1000000，strict 100000）
+  --max-depth N   check 路径深度预算（默认 64，strict/release 32）
+  --max-links N   链接条目数预算（默认 100000，strict 10000）
+  --max-findings N 发现数量预算（默认 10000，strict 2000；超限截断并阻断）
+  --max-report-size 大小 报告大小预算（默认 16MiB，strict 4MiB；超限截断并阻断）
+  --time-limit 秒 / --time-limit-ms 毫秒  时间预算（默认 120 秒，strict 30 秒；
+                  0 = 不限时，其余预算仍生效）
+  --max-verify-output 大小 深度校验解压输出预算（默认 4GiB，strict 1GiB）
+                  以上预算超限一律报高级别 BUDGET_EXCEEDED 并阻断，绝不假 ok；
+                  ZIP 符号链接目标会真读数据区解析：逃逸或读不出/无法验证
+                  均为高级别（SYMLINK / SYMLINK_UNVERIFIED），默认阻断
   --no-nested     关闭嵌套压缩包递归体检（内层只报警告未查）
   --nested-depth N 嵌套递归深度上限 0-10（默认 3）
   --to 目录       extract 目标目录（必须显式指定，不默认当前目录）
@@ -560,7 +715,7 @@ const HELP_EN: &str = "\
 unpackvet — vet an archive before you extract it, or extract it under control
 
 USAGE:
-  unpackvet check <file> [--json|--sarif] [--policy PRESET] [--max-ratio N] [--fail-on LEVEL] [--no-nested] [--nested-depth N] [--lang zh|en]
+  unpackvet check <file> [--json|--sarif] [--policy PRESET] [--verify-data] [--max-ratio N] [--fail-on LEVEL] [--no-nested] [--nested-depth N] [budget limits…] [--lang zh|en]
   unpackvet extract <file> --to <dir> [--policy strict] [--overwrite] [--json] [--max-files N] [--max-total-size SIZE] [--max-file-size SIZE] [--max-depth N] [--no-nested] [--lang zh|en]
   unpackvet mcp [--lang zh|en]   MCP server over stdio (read-only tool: check_archive)
   unpackvet --help [--lang zh|en]
@@ -625,6 +780,32 @@ OPTIONS:
   --fail-on LEVEL Fail (exit 1) at or above this severity:
                   info|warn|high|critical (default follows the
                   preset; high for default, warn for strict)
+  --verify-data   Deep verification: per entry, ZIP local header vs
+                  central directory agreement, actual decompressed
+                  size and CRC32 (stored/deflate, streamed, never
+                  written to disk); TAR/tar.gz/gzip record real bytes
+                  read/decompressed. coverage and verify_data state
+                  exactly what was and was not verified. Off by
+                  default; default mode is unchanged (ZIP declared
+                  values only)
+  --max-input-size SIZE  Input budget (default 2GiB; over-limit input
+                  is not read and reports BUDGET_EXCEEDED)
+  --max-entries N Entry-count budget (default 1000000, strict 100000)
+  --max-depth N   Check path-depth budget (default 64, strict/release 32)
+  --max-links N   Link-entry budget (default 100000, strict 10000)
+  --max-findings N Finding-count budget (default 10000, strict 2000;
+                  over-limit truncates and blocks)
+  --max-report-size SIZE Report-size budget (default 16MiB, strict
+                  4MiB; over-limit truncates and blocks)
+  --time-limit SEC / --time-limit-ms MS  Time budget (default 120s,
+                  strict 30s; 0 disables the clock, other budgets stay)
+  --max-verify-output SIZE Deep-verification output budget (default
+                  4GiB, strict 1GiB). Any budget breach is a high
+                  BUDGET_EXCEEDED and blocks — never a silent ok.
+                  ZIP symlink targets are really read from the data
+                  region: escaping or unreadable/unverifiable targets
+                  are high (SYMLINK / SYMLINK_UNVERIFIED) and block
+                  by default
   --no-nested     Turn off recursive nested-archive checking
                   (inners are reported as unchecked warnings)
   --nested-depth N Nested recursion depth limit 0-10 (default 3)
@@ -672,6 +853,8 @@ struct Opts {
     policy: Policy,
     lang: Lang,
     nested: NestedOpts,
+    verify_data: bool,
+    budget: Budget,
 }
 
 enum Cli {
@@ -765,8 +948,33 @@ fn parse_cli(args: &[String]) -> Cli {
             )
         }
     }
+    // Normalise --flag=value for the budget/verify value flags.
+    let args: Vec<String> = args
+        .iter()
+        .flat_map(|a| {
+            const VALUE_FLAGS: &[&str] = &[
+                "--max-input-size",
+                "--max-entries",
+                "--max-depth",
+                "--max-links",
+                "--max-findings",
+                "--max-report-size",
+                "--time-limit",
+                "--time-limit-ms",
+                "--max-verify-output",
+            ];
+            for f in VALUE_FLAGS {
+                if let Some(v) = a.strip_prefix(&format!("{f}=")) {
+                    return vec![f.to_string(), v.to_string()];
+                }
+            }
+            vec![a.clone()]
+        })
+        .collect();
     let mut file: Option<String> = None;
     let mut format: Option<OutFormat> = None;
+    let mut verify_data = false;
+    let mut budget_over: Vec<(&'static str, u64)> = Vec::new();
     let mut max_ratio: Option<f64> = None;
     let mut fail_on: Option<Severity> = None;
     let mut policy = Policy::Default;
@@ -908,6 +1116,53 @@ fn parse_cli(args: &[String]) -> Cli {
                     }
                 }
             }
+            "--verify-data" => verify_data = true,
+            flag @ ("--max-input-size"
+            | "--max-entries"
+            | "--max-depth"
+            | "--max-links"
+            | "--max-findings"
+            | "--max-report-size"
+            | "--time-limit"
+            | "--time-limit-ms"
+            | "--max-verify-output") => {
+                let flag: &'static str = match flag {
+                    "--max-input-size" => "--max-input-size",
+                    "--max-entries" => "--max-entries",
+                    "--max-depth" => "--max-depth",
+                    "--max-links" => "--max-links",
+                    "--max-findings" => "--max-findings",
+                    "--max-report-size" => "--max-report-size",
+                    "--time-limit" => "--time-limit",
+                    "--time-limit-ms" => "--time-limit-ms",
+                    _ => "--max-verify-output",
+                };
+                i += 1;
+                let raw = args.get(i).cloned();
+                let parsed = raw.as_deref().and_then(|v| {
+                    if matches!(
+                        flag,
+                        "--max-input-size" | "--max-report-size" | "--max-verify-output"
+                    ) {
+                        extract::parse_size(v)
+                    } else {
+                        v.parse::<u64>().ok()
+                    }
+                });
+                match parsed {
+                    Some(n) => budget_over.push((flag, n)),
+                    None => {
+                        return Cli::Error(
+                            if lang.is_zh() {
+                                format!("{flag} 需要一个非负整数或大小（如 512MiB）")
+                            } else {
+                                format!("{flag} needs a non-negative integer or size (e.g. 512MiB)")
+                            },
+                            lang,
+                        )
+                    }
+                }
+            }
             "--help" | "-h" => return Cli::Help(lang),
             "--max-ratio" => {
                 i += 1;
@@ -1006,15 +1261,34 @@ fn parse_cli(args: &[String]) -> Cli {
         i += 1;
     }
     match file {
-        Some(file) => Cli::Run(Opts {
-            file,
-            format: format.unwrap_or(OutFormat::Human),
-            max_ratio,
-            fail_on,
-            policy,
-            lang,
-            nested,
-        }),
+        Some(file) => {
+            let mut budget = Budget::for_policy(policy);
+            for (flag, n) in budget_over {
+                match flag {
+                    "--max-input-size" => budget.max_input_bytes = n,
+                    "--max-entries" => budget.max_entries = n,
+                    "--max-depth" => budget.max_depth = n.min(u32::MAX as u64) as u32,
+                    "--max-links" => budget.max_links = n,
+                    "--max-findings" => budget.max_findings = n.max(1),
+                    "--max-report-size" => budget.max_report_bytes = n,
+                    "--time-limit" => budget.time_limit_ms = n.saturating_mul(1000),
+                    "--time-limit-ms" => budget.time_limit_ms = n,
+                    "--max-verify-output" => budget.max_verify_output = n,
+                    _ => {}
+                }
+            }
+            Cli::Run(Opts {
+                file,
+                format: format.unwrap_or(OutFormat::Human),
+                max_ratio,
+                fail_on,
+                policy,
+                lang,
+                nested,
+                verify_data,
+                budget,
+            })
+        }
         None => Cli::Error(
             pick(
                 lang,
@@ -1054,13 +1328,72 @@ fn main() -> ExitCode {
 
 fn run(opts: &Opts) -> u8 {
     let max_ratio = opts.max_ratio.unwrap_or_else(|| opts.policy.max_ratio());
-    match check_path_opts(&opts.file, max_ratio, opts.lang, opts.nested) {
+    let inspect = InspectOpts {
+        nested: opts.nested,
+        verify_data: opts.verify_data,
+        budget: opts.budget,
+    };
+    match check_path_full(&opts.file, max_ratio, opts.lang, &inspect) {
         Ok(mut report) => {
             report.apply_policy(opts.policy, opts.fail_on);
+            let render = |r: &Report| match opts.format {
+                OutFormat::Json => report_json(r),
+                OutFormat::Sarif => report_sarif(r),
+                OutFormat::Human => report_human(r, opts.lang),
+            };
+            let mut rendered = render(&report);
+            // Report-size budget: drop lowest-severity findings
+            // (keeping a BUDGET_EXCEEDED marker) until the rendered
+            // report fits; never emit an over-budget report silently.
+            if (rendered.len() as u64) > opts.budget.max_report_bytes {
+                report
+                    .findings
+                    .sort_by_key(|f| std::cmp::Reverse(f.severity));
+                if !report.findings.iter().any(|f| f.code == "BUDGET_EXCEEDED") {
+                    report.findings.insert(
+                        0,
+                        budget_finding(
+                            opts.lang,
+                            pick(
+                                opts.lang,
+                                "报告大小超过预算上限，已截断低级别发现（结论按未通过处理）",
+                                "report size exceeds the budget limit; lower-severity findings were truncated (verdict blocked)",
+                            )
+                            .into(),
+                        ),
+                    );
+                }
+                while (rendered.len() as u64) > opts.budget.max_report_bytes
+                    && report.findings.len() > 1
+                {
+                    let keep = (report.findings.len() / 2).max(1);
+                    report.findings.truncate(keep);
+                    rendered = render(&report);
+                }
+                if (rendered.len() as u64) > opts.budget.max_report_bytes {
+                    // Cap below a minimal full report: emit a minimal
+                    // valid block report in the requested shape.
+                    rendered = match opts.format {
+                        OutFormat::Json => "{\"tool\":\"unpackvet\",\"verdict\":\"block\",\"status\":\"not_checked\",\"code\":\"BUDGET_EXCEEDED\",\"message\":\"report size budget exceeded\"}".into(),
+                        OutFormat::Sarif => report_sarif(&report),
+                        OutFormat::Human => pick(
+                            opts.lang,
+                            "结论: 未通过——报告大小超过预算上限（BUDGET_EXCEEDED）。\n",
+                            "Verdict: BLOCK — report size budget exceeded (BUDGET_EXCEEDED).\n",
+                        )
+                        .into(),
+                    };
+                    if opts.format == OutFormat::Sarif
+                        && (rendered.len() as u64) > opts.budget.max_report_bytes
+                    {
+                        report.findings.truncate(1);
+                        rendered = render(&report);
+                    }
+                }
+            }
             match opts.format {
-                OutFormat::Json => println!("{}", report_json(&report)),
-                OutFormat::Sarif => println!("{}", report_sarif(&report)),
-                OutFormat::Human => print!("{}", report_human(&report, opts.lang)),
+                OutFormat::Human => print!("{rendered}"),
+                _ => println!("{rendered}"),
             }
             report.exit_code()
         }
@@ -1078,9 +1411,63 @@ pub(crate) fn check_path_opts(
     lang: Lang,
     nested: NestedOpts,
 ) -> Result<Report, String> {
+    check_path_full(
+        file,
+        max_ratio,
+        lang,
+        &InspectOpts::new(nested, Policy::Default),
+    )
+}
+
+/// Full check entry: enforces the input-size budget before reading
+/// (over-limit input is a BUDGET_EXCEEDED block report, not a read),
+/// then inspects under the shared run state (deadline, nested and
+/// verify budgets).
+pub(crate) fn check_path_full(
+    file: &str,
+    max_ratio: f64,
+    lang: Lang,
+    opts: &InspectOpts,
+) -> Result<Report, String> {
+    if let Ok(meta) = fs::metadata(file) {
+        if meta.is_file() && meta.len() > opts.budget.max_input_bytes {
+            let mut report = Report {
+                file: file.to_string(),
+                format: "unknown",
+                entries: 0,
+                total_uncompressed: 0,
+                total_compressed: meta.len(),
+                findings: vec![budget_finding(
+                    lang,
+                    if lang.is_zh() {
+                        format!(
+                            "压缩包输入 {} 超过预算上限 {}，没有读入体检（超限不假装通过）",
+                            human_size(meta.len()),
+                            human_size(opts.budget.max_input_bytes)
+                        )
+                    } else {
+                        format!(
+                            "archive input {} exceeds the budget limit {}; it was not read or checked (over-limit never passes silently)",
+                            human_size(meta.len()),
+                            human_size(opts.budget.max_input_bytes)
+                        )
+                    },
+                )],
+                exit_override: None,
+                coverage: coverage_for("unknown"),
+                fail_on: Severity::High,
+                policy: "default",
+                nested_checked: 0,
+                nested_unchecked: 0,
+                verify: None,
+            };
+            report.coverage.structure = "not_checked";
+            return Ok(report);
+        }
+    }
     let (_handle, data) = read_archive_once(file, lang)?;
-    let mut budget = NestedBudget::new();
-    Ok(inspect_full(file, &data, max_ratio, lang, nested, 0, &mut budget)?.0)
+    let mut state = RunState::new(&opts.budget);
+    Ok(inspect_full(file, &data, max_ratio, lang, opts, 0, &mut state)?.0)
 }
 
 /// Open the archive once and read it fully through that one handle.
@@ -1180,6 +1567,7 @@ pub(crate) fn error_report_json(file: &str, msg: &str, policy: Policy) -> String
         policy: policy.as_str(),
         nested_checked: 0,
         nested_unchecked: 0,
+        verify: None,
     };
     let mut s = report_json(&report);
     s = s.replace("\"verdict\":\"ok\"", "\"verdict\":\"block\"");
@@ -1232,12 +1620,27 @@ pub(crate) fn inspect_full(
     data: &[u8],
     max_ratio: f64,
     lang: Lang,
-    nested: NestedOpts,
+    opts: &InspectOpts,
     depth: u32,
-    budget: &mut NestedBudget,
+    state: &mut RunState,
 ) -> Result<(Report, Vec<Entry>), String> {
+    let (mut report, entries) = inspect_inner(file, data, max_ratio, lang, opts, depth, state)?;
+    apply_budget(&mut report, &entries, opts, state, lang);
+    Ok((report, entries))
+}
+
+fn inspect_inner(
+    file: &str,
+    data: &[u8],
+    max_ratio: f64,
+    lang: Lang,
+    opts: &InspectOpts,
+    depth: u32,
+    state: &mut RunState,
+) -> Result<(Report, Vec<Entry>), String> {
+    let nested = opts.nested;
     if data.starts_with(&[0x1f, 0x8b]) {
-        return inspect_gzip(file, data, max_ratio, lang, nested, depth, budget);
+        return inspect_gzip(file, data, max_ratio, lang, opts, depth, state);
     }
     if let Some((kind_zh, kind_en)) = unsupported_kind(data, file) {
         return Ok((Report {
@@ -1269,20 +1672,24 @@ pub(crate) fn inspect_full(
             policy: "default",
             nested_checked: 0,
             nested_unchecked: 0,
+            verify: None,
         }, Vec::new()));
     }
     if is_zip(data) {
         let entries = parse_zip(data, lang)?;
         let mut report = build_report(file, "zip", &entries, None, max_ratio, lang);
+        if opts.verify_data {
+            verify_zip_data(&mut report, &entries, data, lang, opts, state);
+        }
         process_nested(
             &mut report,
             &entries,
             data,
             max_ratio,
             lang,
-            nested,
+            opts,
             depth,
-            budget,
+            state,
         );
         return Ok((report, entries));
     }
@@ -1297,15 +1704,18 @@ pub(crate) fn inspect_full(
             max_ratio,
             lang,
         );
+        if opts.verify_data {
+            verify_tar_data(&mut report, &entries, data, lang, opts, state);
+        }
         process_nested(
             &mut report,
             &entries,
             data,
             max_ratio,
             lang,
-            nested,
+            opts,
             depth,
-            budget,
+            state,
         );
         return Ok((report, entries));
     }
@@ -1475,10 +1885,11 @@ fn inspect_gzip(
     data: &[u8],
     max_ratio: f64,
     lang: Lang,
-    nested: NestedOpts,
+    opts: &InspectOpts,
     depth: u32,
-    budget: &mut NestedBudget,
+    state: &mut RunState,
 ) -> Result<(Report, Vec<Entry>), String> {
+    let nested = opts.nested;
     // Decompressed cap: streaming skips bodies, so this bounds CPU,
     // not memory. 4 GiB of tar stream is far beyond a preflight gate;
     // hitting it with a small input is itself bomb evidence.
@@ -1615,15 +2026,24 @@ fn inspect_gzip(
                         .findings
                         .sort_by_key(|f| std::cmp::Reverse(f.severity));
                 }
+                if opts.verify_data {
+                    report.verify = Some(VerifyStats {
+                        entries_verified: 1,
+                        entries_unverified: 0,
+                        bytes_read: data.len() as u64,
+                        decompressed_bytes: stats.decompressed,
+                    });
+                    report.coverage.sizes = "measured";
+                }
                 process_nested(
                     &mut report,
                     &entries,
                     data,
                     max_ratio,
                     lang,
-                    nested,
+                    opts,
                     depth,
-                    budget,
+                    state,
                 );
                 return Ok((report, entries));
             }
@@ -1674,15 +2094,24 @@ fn inspect_gzip(
                     .findings
                     .sort_by_key(|f| std::cmp::Reverse(f.severity));
             }
+            if opts.verify_data {
+                report.verify = Some(VerifyStats {
+                    entries_verified: entries.len() as u64,
+                    entries_unverified: 0,
+                    bytes_read: data.len() as u64,
+                    decompressed_bytes: stats.decompressed,
+                });
+                report.coverage.sizes = "measured";
+            }
             process_nested(
                 &mut report,
                 &entries,
                 data,
                 max_ratio,
                 lang,
-                nested,
+                opts,
                 depth,
-                budget,
+                state,
             );
             Ok((report, entries))
         }
@@ -1829,6 +2258,7 @@ fn parse_gzip(file: &str, data: &[u8], lang: Lang) -> Result<(Entry, bool), Stri
             special_file: None,
             setuid: false,
             link_target: None,
+            link_target_unknown: false,
             encrypted: false,
             compressed: data.len() as u64,
             uncompressed: isize,
@@ -2109,7 +2539,8 @@ fn parse_zip(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
             is_hardlink: false,
             special_file,
             setuid: unix_mode & 0o6000 != 0,
-            link_target: None, // ZIP 链接目标在数据区；check 不读，extract 拒绝恢复链接
+            link_target: None, // filled by resolve_zip_symlink_targets below
+            link_target_unknown: false,
             encrypted: flags & 0x0001 != 0,
             compressed,
             uncompressed,
@@ -2124,7 +2555,85 @@ fn parse_zip(data: &[u8], lang: Lang) -> Result<Vec<Entry>, String> {
         });
         pos = next;
     }
+    resolve_zip_symlink_targets(data, &mut entries, lang);
     Ok(entries)
+}
+
+/// Read ZIP symlink targets from their data region (stored/deflate,
+/// CRC-verified via zip_entry_body) so the escape judgement uses
+/// the real target instead of guessing. Anything that cannot be
+/// read and verified — encrypted, unsupported method, oversize,
+/// corrupt/local-header mismatch, empty, or past the aggregate
+/// read cap — is marked unknown and reported high
+/// (SYMLINK_UNVERIFIED): an unverifiable target is never assumed
+/// to stay inside the archive.
+fn resolve_zip_symlink_targets(data: &[u8], entries: &mut [Entry], lang: Lang) {
+    const MAX_TARGET_BYTES: u64 = MAX_NAME_BYTES as u64;
+    const MAX_TOTAL_TARGET_BYTES: u64 = 16 * 1024 * 1024;
+    const MAX_RESOLVED_LINKS: u64 = 100_000;
+    let mut total: u64 = 0;
+    let mut resolved: u64 = 0;
+    for e in entries.iter_mut() {
+        if !e.is_symlink {
+            continue;
+        }
+        let readable = !e.encrypted
+            && matches!(e.zip_method, 0 | 8)
+            && e.uncompressed <= MAX_TARGET_BYTES
+            && resolved < MAX_RESOLVED_LINKS
+            && total.saturating_add(e.uncompressed) <= MAX_TOTAL_TARGET_BYTES;
+        if !readable {
+            e.link_target_unknown = true;
+            continue;
+        }
+        resolved += 1;
+        total = total.saturating_add(e.uncompressed);
+        match zip_entry_body(data, e, MAX_TARGET_BYTES, lang) {
+            Ok(body) if !body.is_empty() && !body.contains(&0) => {
+                e.link_target = Some(String::from_utf8_lossy(&body).into_owned());
+            }
+            _ => e.link_target_unknown = true,
+        }
+    }
+}
+
+/// Does a symlink target escape the archive root, resolving `..`
+/// against the link's own directory? `dir/link -> ../file` stays
+/// inside; `link -> ../file` and absolute targets escape. A target
+/// that dips out and back in (`../x/../y` from the root) still
+/// escapes at the dip, so the running depth is checked per step.
+fn symlink_escapes(entry_name: &str, target: &str) -> bool {
+    if is_absolute_path(target) {
+        return true;
+    }
+    let parent = entry_name.replace('\\', "/");
+    let parent = parent.trim_end_matches('/');
+    let mut depth: i64 = match parent.rfind('/') {
+        Some(i) => parent[..i]
+            .split('/')
+            .filter(|c| !c.is_empty() && *c != ".")
+            .count() as i64,
+        None => 0,
+    };
+    for comp in target.replace('\\', "/").split('/') {
+        match comp {
+            "" | "." => {}
+            ".." => {
+                depth -= 1;
+                if depth < 0 {
+                    return true;
+                }
+            }
+            _ => depth += 1,
+        }
+    }
+    false
+}
+
+/// Hardlink targets name another archive member (root-relative):
+/// escape iff absolute or normalising from the root dips below it.
+fn hardlink_escapes(target: &str) -> bool {
+    symlink_escapes("", target)
 }
 
 fn parse_zip64_eocd(data: &[u8], eocd: usize, lang: Lang) -> Result<(u64, u64, u64), String> {
@@ -2788,6 +3297,7 @@ impl TarParser {
                     is_hardlink: typeflag == b'1',
                     special_file,
                     setuid: mode & 0o6000 != 0,
+                    link_target_unknown: matches!(typeflag, b'1' | b'2') && link_target.is_none(),
                     link_target,
                     encrypted: false,
                     compressed: eff_size,
@@ -3120,83 +3630,108 @@ fn build_report(
             ));
         }
         if e.is_symlink {
-            let (sev, msg) = match &e.link_target {
-                Some(t) if is_absolute_path(t) || has_traversal(t) => (
+            if e.link_target_unknown || e.link_target.is_none() {
+                findings.push(Finding::new(
                     Severity::High,
-                    if lang.is_zh() {
-                        format!("符号链接指向包外的位置「{t}」，后续文件可能顺着它写出去")
-                    } else {
-                        format!(
-                            "symlink points outside the archive to \"{t}\"; later entries may write through it"
-                        )
-                    },
-                ),
-                Some(t) => (
-                    Severity::Warn,
-                    if lang.is_zh() {
-                        format!("这是一个符号链接，指向「{t}」")
-                    } else {
-                        format!("this is a symlink pointing to \"{t}\"")
-                    },
-                ),
-                None => (
-                    Severity::Warn,
+                    "SYMLINK_UNVERIFIED",
+                    name.clone(),
                     pick(
                         lang,
-                        "这是一个符号链接（目标在数据区，体检不解压所以看不到指向哪）",
-                        "this is a symlink (its target lives in the data region, which this read-only check does not read)",
+                        "这是一个符号链接，但目标读不出来/无法验证（加密、不支持的压缩方法、数据损坏或超限），不能假定它指向包内",
+                        "this is a symlink whose target cannot be read or verified (encrypted, unsupported compression method, corrupt data, or over limits); it must not be assumed to point inside the archive",
+                    ),
+                    pick(
+                        lang,
+                        "不要解压；让发送方去掉链接重发，或用会拦截链接的工具并先核对目标",
+                        "do not extract; ask the sender to drop the link and resend, or use a link-blocking extractor and verify the target first",
+                    ),
+                ));
+            } else if let Some(t) = &e.link_target {
+                let (sev, msg) = if symlink_escapes(name, t) {
+                    (
+                        Severity::High,
+                        if lang.is_zh() {
+                            format!("符号链接指向包外的位置「{t}」，后续文件可能顺着它写出去")
+                        } else {
+                            format!(
+                                "symlink points outside the archive to \"{t}\"; later entries may write through it"
+                            )
+                        },
                     )
-                    .into(),
-                ),
-            };
-            findings.push(Finding::new(
-                sev,
-                "SYMLINK",
-                name.clone(),
-                msg,
-                pick(
-                    lang,
-                    "不确定来源时，用不支持链接或会拦截链接的解压工具",
-                    "if the source is uncertain, use an extractor that does not restore links or that blocks them",
-                ),
-            ));
+                } else {
+                    (
+                        Severity::Warn,
+                        if lang.is_zh() {
+                            format!("这是一个符号链接，指向包内的「{t}」")
+                        } else {
+                            format!("this is a symlink pointing inside the archive to \"{t}\"")
+                        },
+                    )
+                };
+                findings.push(Finding::new(
+                    sev,
+                    "SYMLINK",
+                    name.clone(),
+                    msg,
+                    pick(
+                        lang,
+                        "不确定来源时，用不支持链接或会拦截链接的解压工具",
+                        "if the source is uncertain, use an extractor that does not restore links or that blocks them",
+                    ),
+                ));
+            }
         }
         if e.is_hardlink {
-            let (sev, msg) = match &e.link_target {
-                Some(t) if is_absolute_path(t) || has_traversal(t) => (
+            if e.link_target_unknown || e.link_target.is_none() {
+                findings.push(Finding::new(
                     Severity::High,
-                    if lang.is_zh() {
-                        format!("硬链接指向包外的位置「{t}」，可能读到/覆盖系统文件")
-                    } else {
-                        format!(
-                            "hardlink points outside the archive to \"{t}\" and may read or overwrite system files"
-                        )
-                    },
-                ),
-                Some(t) => (
-                    Severity::Warn,
-                    if lang.is_zh() {
-                        format!("这是一个硬链接，指向「{t}」")
-                    } else {
-                        format!("this is a hardlink pointing to \"{t}\"")
-                    },
-                ),
-                None => (
-                    Severity::Warn,
-                    pick(lang, "这是一个硬链接", "this is a hardlink").into(),
-                ),
-            };
-            findings.push(Finding::new(
-                sev,
-                "HARDLINK",
-                name.clone(),
-                msg,
-                pick(
-                    lang,
-                    "不确定来源时不要解压，或用会拦截链接的工具",
-                    "if the source is uncertain, do not extract, or use a tool that blocks links",
-                ),
-            ));
+                    "HARDLINK_UNVERIFIED",
+                    name.clone(),
+                    pick(
+                        lang,
+                        "这是一个硬链接，但目标为空/无法验证，不能假定它指向包内",
+                        "this is a hardlink whose target is empty or cannot be verified; it must not be assumed to point inside the archive",
+                    ),
+                    pick(
+                        lang,
+                        "不要解压；让发送方去掉链接重发",
+                        "do not extract; ask the sender to drop the link and resend",
+                    ),
+                ));
+            } else if let Some(t) = &e.link_target {
+                let (sev, msg) = if hardlink_escapes(t) {
+                    (
+                        Severity::High,
+                        if lang.is_zh() {
+                            format!("硬链接指向包外的位置「{t}」，可能读到/覆盖系统文件")
+                        } else {
+                            format!(
+                                "hardlink points outside the archive to \"{t}\" and may read or overwrite system files"
+                            )
+                        },
+                    )
+                } else {
+                    (
+                        Severity::Warn,
+                        if lang.is_zh() {
+                            format!("这是一个硬链接，指向包内的「{t}」")
+                        } else {
+                            format!("this is a hardlink pointing inside the archive to \"{t}\"")
+                        },
+                    )
+                };
+                findings.push(Finding::new(
+                    sev,
+                    "HARDLINK",
+                    name.clone(),
+                    msg,
+                    pick(
+                        lang,
+                        "不确定来源时不要解压，或用会拦截链接的工具",
+                        "if the source is uncertain, do not extract, or use a tool that blocks links",
+                    ),
+                ));
+            }
         }
         if let Some(kind) = e.special_file {
             let (zh, en) = match kind {
@@ -3580,6 +4115,7 @@ fn build_report(
         policy: "default",
         nested_checked: 0,
         nested_unchecked: 0,
+        verify: None,
     }
 }
 
@@ -3799,6 +4335,511 @@ pub(crate) fn zip_entry_body(
     Ok(body)
 }
 
+fn budget_finding(lang: Lang, message: String) -> Finding {
+    Finding::new(
+        Severity::High,
+        "BUDGET_EXCEEDED",
+        "",
+        message,
+        pick(
+            lang,
+            "这不是通过：预算超限的部分没有查完。确认来源可信后可调高对应 --max-* / --time-limit 上限再跑",
+            "this is not a pass: the over-budget part was not fully checked. If the source is trusted, raise the matching --max-* / --time-limit ceiling and re-run",
+        ),
+    )
+}
+
+/// Enforce the resource budget on one (possibly nested) report:
+/// entry count, path depth, link count, wall-clock deadline and
+/// findings count. Every breach is a high BUDGET_EXCEEDED finding.
+fn apply_budget(
+    report: &mut Report,
+    entries: &[Entry],
+    opts: &InspectOpts,
+    state: &mut RunState,
+    lang: Lang,
+) {
+    let b = &opts.budget;
+    if (entries.len() as u64) > b.max_entries {
+        report.findings.push(budget_finding(
+            lang,
+            if lang.is_zh() {
+                format!("条目数 {} 超过预算上限 {}", entries.len(), b.max_entries)
+            } else {
+                format!(
+                    "entry count {} exceeds the budget limit {}",
+                    entries.len(),
+                    b.max_entries
+                )
+            },
+        ));
+    }
+    let mut deep_count: u64 = 0;
+    let mut deep_example = String::new();
+    let mut links: u64 = 0;
+    for e in entries {
+        if e.is_symlink || e.is_hardlink {
+            links += 1;
+        }
+        let depth = e
+            .name
+            .replace('\\', "/")
+            .split('/')
+            .filter(|c| !c.is_empty() && *c != ".")
+            .count() as u32;
+        if depth > b.max_depth {
+            deep_count += 1;
+            if deep_example.is_empty() {
+                deep_example = e.name.clone();
+            }
+        }
+    }
+    if deep_count > 0 {
+        report.findings.push(budget_finding(
+            lang,
+            if lang.is_zh() {
+                format!(
+                    "有 {deep_count} 个条目路径深度超过预算上限 {} 层（例如「{deep_example}」）",
+                    b.max_depth
+                )
+            } else {
+                format!(
+                    "{deep_count} entr(ies) exceed the path-depth budget of {} levels (e.g. \"{deep_example}\")",
+                    b.max_depth
+                )
+            },
+        ));
+    }
+    if links > b.max_links {
+        report.findings.push(budget_finding(
+            lang,
+            if lang.is_zh() {
+                format!("链接条目数 {links} 超过预算上限 {}", b.max_links)
+            } else {
+                format!(
+                    "link entry count {links} exceeds the budget limit {}",
+                    b.max_links
+                )
+            },
+        ));
+    }
+    if state.over_time() && !state.time_exceeded_reported {
+        state.time_exceeded_reported = true;
+        report.findings.push(budget_finding(
+            lang,
+            if lang.is_zh() {
+                format!(
+                    "检查耗时超过时间预算 {} 毫秒，结果按超限处理（不假装通过）",
+                    b.time_limit_ms
+                )
+            } else {
+                format!(
+                    "checking exceeded the time budget of {} ms; the result is treated as over-limit, not a pass",
+                    b.time_limit_ms
+                )
+            },
+        ));
+        if report.coverage.structure == "checked" {
+            report.coverage.structure = "partial";
+        }
+    }
+    if (report.findings.len() as u64) > b.max_findings && b.max_findings >= 1 {
+        report
+            .findings
+            .sort_by_key(|f| std::cmp::Reverse(f.severity));
+        let keep = (b.max_findings as usize).saturating_sub(1);
+        let dropped = report.findings.len() - keep;
+        report.findings.truncate(keep);
+        report.findings.push(budget_finding(
+            lang,
+            if lang.is_zh() {
+                format!(
+                    "发现数量超过预算上限 {}，已保留最严重的 {} 条、省略 {dropped} 条（报告被截断，结论按未通过处理）",
+                    b.max_findings, keep
+                )
+            } else {
+                format!(
+                    "finding count exceeds the budget limit {}; kept the {} most severe and omitted {dropped} (report truncated, verdict blocked)",
+                    b.max_findings, keep
+                )
+            },
+        ));
+    }
+    report
+        .findings
+        .sort_by_key(|f| std::cmp::Reverse(f.severity));
+}
+
+/// Deep mode for ZIP: per entry, local header must agree with the
+/// central directory, the data region is actually decompressed
+/// (stored/deflate, streaming, nothing stored), and actual size +
+/// CRC32 must match the declaration. Output and time are charged
+/// against the shared budget; stopping early is reported, with
+/// coverage downgraded to partial.
+fn verify_zip_data(
+    report: &mut Report,
+    entries: &[Entry],
+    data: &[u8],
+    lang: Lang,
+    opts: &InspectOpts,
+    state: &mut RunState,
+) {
+    let mut stats = VerifyStats::default();
+    let mut suppressed: u64 = 0;
+    let max_findings = opts.budget.max_findings;
+    let push = |report: &mut Report, f: Finding, suppressed: &mut u64| {
+        if (report.findings.len() as u64) < max_findings {
+            report.findings.push(f);
+        } else {
+            *suppressed += 1;
+        }
+    };
+    let deadline = state.deadline;
+    let mut stopped: Option<String> = None;
+    for (idx, e) in entries.iter().enumerate() {
+        if e.is_dir && e.uncompressed == 0 {
+            stats.entries_verified += 1;
+            continue;
+        }
+        if state.over_time() {
+            stopped = Some(if lang.is_zh() {
+                format!(
+                    "深度校验耗时超过时间预算 {} 毫秒，剩余条目未验",
+                    opts.budget.time_limit_ms
+                )
+            } else {
+                format!(
+                    "deep verification exceeded the time budget of {} ms; remaining entries were not verified",
+                    opts.budget.time_limit_ms
+                )
+            });
+            stats.entries_unverified += (entries.len() - idx) as u64;
+            break;
+        }
+        if e.encrypted {
+            // ENCRYPTED (high) already reported by build_report.
+            stats.entries_unverified += 1;
+            continue;
+        }
+        if !matches!(e.zip_method, 0 | 8) {
+            stats.entries_unverified += 1;
+            push(
+                report,
+                Finding::new(
+                    Severity::High,
+                    "DATA_UNVERIFIED",
+                    e.name.clone(),
+                    if lang.is_zh() {
+                        format!(
+                            "压缩方法 {} 不支持深度校验（只支持 stored/deflate），这个条目的数据没有验过",
+                            e.zip_method
+                        )
+                    } else {
+                        format!(
+                            "compression method {} cannot be deep-verified (stored/deflate only); this entry's data was not verified",
+                            e.zip_method
+                        )
+                    },
+                    pick(
+                        lang,
+                        "让发送方用 stored/deflate 重新打包，或不要解压",
+                        "ask the sender to repack with stored/deflate, or do not extract",
+                    ),
+                ),
+                &mut suppressed,
+            );
+            continue;
+        }
+        let range = match zip_local_data_range(data, e, lang) {
+            Ok(r) => r,
+            Err(err) => {
+                stats.entries_unverified += 1;
+                push(
+                    report,
+                    Finding::new(
+                        Severity::High,
+                        "LOCAL_HEADER_MISMATCH",
+                        e.name.clone(),
+                        err.message,
+                        pick(
+                            lang,
+                            "不要解压：本地头与中央目录对不上，不同工具可能解出不同内容（解析差异走私）",
+                            "do not extract: local header and central directory disagree, so different tools may extract different contents (parser-differential smuggle)",
+                        ),
+                    ),
+                    &mut suppressed,
+                );
+                continue;
+            }
+        };
+        let comp = &data[range];
+        stats.bytes_read = stats.bytes_read.saturating_add(comp.len() as u64);
+        let remaining = opts
+            .budget
+            .max_verify_output
+            .saturating_sub(state.verify_output_used);
+        let mut crc: u32 = 0xFFFF_FFFF;
+        let mut counted: u64 = 0;
+        let mut time_stop = false;
+        let outcome: Result<(u64, usize), String> = if e.zip_method == 0 {
+            crc = inflate::crc32_update(crc, comp);
+            counted = comp.len() as u64;
+            Ok((counted, comp.len()))
+        } else {
+            let cap = e.uncompressed.min(remaining).saturating_add(1);
+            inflate::inflate_raw(comp, cap, |chunk| {
+                crc = inflate::crc32_update(crc, chunk);
+                counted = counted.saturating_add(chunk.len() as u64);
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    time_stop = true;
+                    return inflate::Flow::Stop;
+                }
+                inflate::Flow::Continue
+            })
+        };
+        state.verify_output_used = state.verify_output_used.saturating_add(counted);
+        stats.decompressed_bytes = stats.decompressed_bytes.saturating_add(counted);
+        if time_stop {
+            stats.entries_unverified += (entries.len() - idx) as u64;
+            stopped = Some(if lang.is_zh() {
+                format!(
+                    "深度校验耗时超过时间预算 {} 毫秒，剩余条目未验",
+                    opts.budget.time_limit_ms
+                )
+            } else {
+                format!(
+                    "deep verification exceeded the time budget of {} ms; remaining entries were not verified",
+                    opts.budget.time_limit_ms
+                )
+            });
+            break;
+        }
+        match outcome {
+            Ok((actual, consumed)) => {
+                if actual > remaining {
+                    stats.entries_unverified += (entries.len() - idx) as u64;
+                    stopped = Some(if lang.is_zh() {
+                        format!(
+                            "深度校验解压输出超过预算上限 {}，剩余条目未验",
+                            human_size(opts.budget.max_verify_output)
+                        )
+                    } else {
+                        format!(
+                            "deep-verification decompressed output exceeds the budget limit {}; remaining entries were not verified",
+                            human_size(opts.budget.max_verify_output)
+                        )
+                    });
+                    break;
+                }
+                if actual != e.uncompressed {
+                    stats.entries_unverified += 1;
+                    push(
+                        report,
+                        Finding::new(
+                            Severity::High,
+                            "SIZE_MISMATCH",
+                            e.name.clone(),
+                            if lang.is_zh() {
+                                format!(
+                                    "实际解压大小 {} 与中央目录声明 {} 不一致",
+                                    human_size(actual),
+                                    human_size(e.uncompressed)
+                                )
+                            } else {
+                                format!(
+                                    "actual decompressed size {} differs from the central-directory declaration {}",
+                                    human_size(actual),
+                                    human_size(e.uncompressed)
+                                )
+                            },
+                            pick(
+                                lang,
+                                "不要解压：声明与实际对不上，包已损坏或被篡改",
+                                "do not extract: declaration and reality disagree; the archive is corrupt or tampered with",
+                            ),
+                        ),
+                        &mut suppressed,
+                    );
+                } else if consumed != comp.len() {
+                    stats.entries_unverified += 1;
+                    push(
+                        report,
+                        Finding::new(
+                            Severity::High,
+                            "DATA_CORRUPT",
+                            e.name.clone(),
+                            pick(
+                                lang,
+                                "deflate 流结束后数据区还有多余字节，内容可能被拼接/篡改",
+                                "trailing bytes after the deflate stream inside the entry data region; the content may be spliced or tampered with",
+                            ),
+                            pick(lang, "不要解压这个包", "do not extract this archive"),
+                        ),
+                        &mut suppressed,
+                    );
+                } else if crc ^ 0xFFFF_FFFF != e.zip_crc {
+                    stats.entries_unverified += 1;
+                    push(
+                        report,
+                        Finding::new(
+                            Severity::High,
+                            "CRC_MISMATCH",
+                            e.name.clone(),
+                            pick(
+                                lang,
+                                "条目 CRC32 校验失败，内容已损坏或被篡改",
+                                "entry CRC32 mismatch; the content is corrupt or tampered with",
+                            ),
+                            pick(
+                                lang,
+                                "不要解压；让发送方重新发一份并核对哈希",
+                                "do not extract; ask the sender to resend and compare hashes",
+                            ),
+                        ),
+                        &mut suppressed,
+                    );
+                } else {
+                    stats.entries_verified += 1;
+                }
+            }
+            Err(msg) if msg.contains("safety cap") => {
+                if e.uncompressed <= remaining {
+                    // Produced more than declared: size lie.
+                    stats.entries_unverified += 1;
+                    push(
+                        report,
+                        Finding::new(
+                            Severity::High,
+                            "SIZE_MISMATCH",
+                            e.name.clone(),
+                            if lang.is_zh() {
+                                format!(
+                                    "实际解压大小超过中央目录声明 {}（已证伪，未继续解压）",
+                                    human_size(e.uncompressed)
+                                )
+                            } else {
+                                format!(
+                                    "actual decompressed size exceeds the central-directory declaration {} (proven, not decompressed further)",
+                                    human_size(e.uncompressed)
+                                )
+                            },
+                            pick(
+                                lang,
+                                "不要解压：声明与实际对不上，包已损坏或被篡改",
+                                "do not extract: declaration and reality disagree; the archive is corrupt or tampered with",
+                            ),
+                        ),
+                        &mut suppressed,
+                    );
+                } else {
+                    stats.entries_unverified += (entries.len() - idx) as u64;
+                    stopped = Some(if lang.is_zh() {
+                        format!(
+                            "深度校验解压输出超过预算上限 {}，剩余条目未验",
+                            human_size(opts.budget.max_verify_output)
+                        )
+                    } else {
+                        format!(
+                            "deep-verification decompressed output exceeds the budget limit {}; remaining entries were not verified",
+                            human_size(opts.budget.max_verify_output)
+                        )
+                    });
+                    break;
+                }
+            }
+            Err(msg) => {
+                stats.entries_unverified += 1;
+                push(
+                    report,
+                    Finding::new(
+                        Severity::High,
+                        "DATA_CORRUPT",
+                        e.name.clone(),
+                        if lang.is_zh() {
+                            format!("条目 deflate 流损坏：{msg}")
+                        } else {
+                            format!("entry deflate stream is corrupt: {msg}")
+                        },
+                        pick(lang, "不要解压这个包", "do not extract this archive"),
+                    ),
+                    &mut suppressed,
+                );
+            }
+        }
+    }
+    if let Some(msg) = stopped {
+        report.findings.push(budget_finding(lang, msg));
+    }
+    if suppressed > 0 {
+        report.findings.push(budget_finding(
+            lang,
+            if lang.is_zh() {
+                format!("深度校验还有 {suppressed} 条发现因报告预算被省略（结论按未通过处理）")
+            } else {
+                format!(
+                    "{suppressed} further deep-verification finding(s) omitted under the report budget (verdict blocked)"
+                )
+            },
+        ));
+    }
+    if stats.entries_unverified == 0 {
+        report.coverage.crc = "checked";
+        report.coverage.sizes = "measured";
+    } else {
+        report.coverage.crc = "partial";
+        report.coverage.sizes = "measured_partial";
+    }
+    report.verify = Some(stats);
+    report
+        .findings
+        .sort_by_key(|f| std::cmp::Reverse(f.severity));
+}
+
+/// Deep mode for TAR: the parser already verified every header
+/// checksum and that each body lies inside the stream; record the
+/// real bytes read / entry-body bytes measured, charged against
+/// the verify-output budget. TAR has no content CRC (coverage
+/// crc stays not_applicable — stated, not faked).
+fn verify_tar_data(
+    report: &mut Report,
+    entries: &[Entry],
+    data: &[u8],
+    lang: Lang,
+    opts: &InspectOpts,
+    state: &mut RunState,
+) {
+    let body_bytes: u64 = entries.iter().map(|e| e.uncompressed).sum();
+    state.verify_output_used = state.verify_output_used.saturating_add(body_bytes);
+    let over = state.verify_output_used > opts.budget.max_verify_output;
+    if over {
+        report.findings.push(budget_finding(
+            lang,
+            if lang.is_zh() {
+                format!(
+                    "深度校验量出的条目数据 {} 超过预算上限 {}",
+                    human_size(body_bytes),
+                    human_size(opts.budget.max_verify_output)
+                )
+            } else {
+                format!(
+                    "deep-verification measured entry data {} exceeds the budget limit {}",
+                    human_size(body_bytes),
+                    human_size(opts.budget.max_verify_output)
+                )
+            },
+        ));
+        report.coverage.sizes = "measured_partial";
+    } else {
+        report.coverage.sizes = "measured";
+    }
+    report.verify = Some(VerifyStats {
+        entries_verified: entries.len() as u64,
+        entries_unverified: 0,
+        bytes_read: data.len() as u64,
+        decompressed_bytes: body_bytes,
+    });
+}
+
 /// Recursively vet nested archives among `entries`, replacing the
 /// generic NESTED_ARCHIVE warnings from build_report with the real
 /// outcome per entry: checked (info, inner findings merged with an
@@ -3811,10 +4852,11 @@ fn process_nested(
     data: &[u8],
     max_ratio: f64,
     lang: Lang,
-    nested: NestedOpts,
+    opts: &InspectOpts,
     depth: u32,
-    budget: &mut NestedBudget,
+    state: &mut RunState,
 ) {
+    let nested = opts.nested;
     if !nested.enabled {
         return; // generic warnings + not_checked coverage stay
     }
@@ -3925,7 +4967,7 @@ fn process_nested(
             );
             continue;
         }
-        if budget.remaining_archives == 0 || e.uncompressed > budget.remaining_bytes {
+        if state.nested.remaining_archives == 0 || e.uncompressed > state.nested.remaining_bytes {
             unchecked(
                 report,
                 "NESTED_LIMIT",
@@ -3989,9 +5031,12 @@ fn process_nested(
             );
             continue;
         }
-        budget.remaining_archives -= 1;
-        budget.remaining_bytes = budget.remaining_bytes.saturating_sub(body.len() as u64);
-        match inspect_full(&name, &body, max_ratio, lang, nested, depth + 1, budget) {
+        state.nested.remaining_archives -= 1;
+        state.nested.remaining_bytes = state
+            .nested
+            .remaining_bytes
+            .saturating_sub(body.len() as u64);
+        match inspect_full(&name, &body, max_ratio, lang, opts, depth + 1, state) {
             Ok((inner, _)) if inner.format == "unsupported" => {
                 unchecked(
                     report,
@@ -4007,6 +5052,17 @@ fn process_nested(
                 );
             }
             Ok((inner, _)) => {
+                if let (Some(outer), Some(inner_v)) = (&mut report.verify, inner.verify) {
+                    outer.entries_verified += inner_v.entries_verified;
+                    outer.entries_unverified += inner_v.entries_unverified;
+                    outer.bytes_read = outer.bytes_read.saturating_add(inner_v.bytes_read);
+                    outer.decompressed_bytes = outer
+                        .decompressed_bytes
+                        .saturating_add(inner_v.decompressed_bytes);
+                    if inner_v.entries_unverified > 0 && report.coverage.crc == "checked" {
+                        report.coverage.crc = "partial";
+                    }
+                }
                 report.nested_checked += 1 + inner.nested_checked;
                 report.nested_unchecked += inner.nested_unchecked;
                 if inner.nested_unchecked > 0 {
@@ -4014,7 +5070,8 @@ fn process_nested(
                 }
                 // Charge the inner expansion against the budget too,
                 // so each level's blow-up is accounted.
-                budget.remaining_bytes = budget
+                state.nested.remaining_bytes = state
+                    .nested
                     .remaining_bytes
                     .saturating_sub(inner.total_uncompressed);
                 let inner_findings = inner
@@ -4194,6 +5251,25 @@ fn report_human(r: &Report, lang: Lang) -> String {
             ));
         }
     }
+    if let Some(v) = &r.verify {
+        if lang.is_zh() {
+            out.push_str(&format!(
+                "深度校验（--verify-data）: 已验 {} 个条目，未验 {} 个；实际读取 {}，实际解压并校验 {}。\n",
+                v.entries_verified,
+                v.entries_unverified,
+                human_size(v.bytes_read),
+                human_size(v.decompressed_bytes)
+            ));
+        } else {
+            out.push_str(&format!(
+                "Deep verification (--verify-data): {} entries verified, {} unverified; {} actually read, {} decompressed and checked.\n",
+                v.entries_verified,
+                v.entries_unverified,
+                human_size(v.bytes_read),
+                human_size(v.decompressed_bytes)
+            ));
+        }
+    }
     if r.findings.is_empty() || r.findings.iter().all(|f| f.severity == Severity::Info) {
         out.push_str(pick(
             lang,
@@ -4287,6 +5363,13 @@ pub(crate) fn report_json(r: &Report) -> String {
         ",\"nested\":{{\"checked\":{},\"unchecked\":{}}}",
         r.nested_checked, r.nested_unchecked
     ));
+    match &r.verify {
+        Some(v) => out.push_str(&format!(
+            ",\"verify_data\":{{\"mode\":\"deep\",\"entries_verified\":{},\"entries_unverified\":{},\"bytes_read\":{},\"decompressed_bytes\":{}}}",
+            v.entries_verified, v.entries_unverified, v.bytes_read, v.decompressed_bytes
+        )),
+        None => out.push_str(",\"verify_data\":null"),
+    }
     out.push_str(",\"findings\":[");
     for (i, f) in r.findings.iter().enumerate() {
         if i > 0 {
@@ -4434,6 +5517,41 @@ const SARIF_RULES: &[(&str, &str, &str)] = &[
         "Legacy-encoding filename may become mojibake",
         "warning",
     ),
+    (
+        "SYMLINK_UNVERIFIED",
+        "Symlink target cannot be read or verified; treated as escaping",
+        "error",
+    ),
+    (
+        "HARDLINK_UNVERIFIED",
+        "Hardlink target empty or unverifiable; treated as escaping",
+        "error",
+    ),
+    (
+        "LOCAL_HEADER_MISMATCH",
+        "ZIP local header disagrees with central directory (parser-differential smuggle)",
+        "error",
+    ),
+    (
+        "SIZE_MISMATCH",
+        "Actual decompressed size differs from declared size (deep verification)",
+        "error",
+    ),
+    (
+        "DATA_CORRUPT",
+        "Entry data stream corrupt or has trailing bytes (deep verification)",
+        "error",
+    ),
+    (
+        "DATA_UNVERIFIED",
+        "Entry data cannot be deep-verified (unsupported compression method)",
+        "error",
+    ),
+    (
+        "BUDGET_EXCEEDED",
+        "Resource budget exceeded (input/entries/depth/links/findings/report/time/verify output); not a pass",
+        "error",
+    ),
 ];
 
 fn sarif_level(sev: Severity) -> &'static str {
@@ -4493,7 +5611,7 @@ pub(crate) fn report_sarif(r: &Report) -> String {
         ));
     }
     format!(
-        "{{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{}}},\"results\":[{}],\"properties\":{{\"format\":{},\"entries\":{},\"verdict\":{},\"status\":{},\"fail_on\":{},\"policy\":{},\"nested\":{{\"checked\":{},\"unchecked\":{}}},\"coverage\":{{\"structure\":{},\"contents\":{},\"crc\":{},\"nested_archives\":{},\"sizes\":{}}}}}}}]}}",
+        "{{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{}}},\"results\":[{}],\"properties\":{{\"format\":{},\"entries\":{},\"verdict\":{},\"status\":{},\"fail_on\":{},\"policy\":{},\"nested\":{{\"checked\":{},\"unchecked\":{}}},\"coverage\":{{\"structure\":{},\"contents\":{},\"crc\":{},\"nested_archives\":{},\"sizes\":{}}},\"verify_data\":{}}}}}]}}",
         sarif_driver(),
         results,
         json_str(r.format),
@@ -4508,7 +5626,14 @@ pub(crate) fn report_sarif(r: &Report) -> String {
         json_str(r.coverage.contents),
         json_str(r.coverage.crc),
         json_str(r.coverage.nested_archives),
-        json_str(r.coverage.sizes)
+        json_str(r.coverage.sizes),
+        match &r.verify {
+            Some(v) => format!(
+                "{{\"mode\":\"deep\",\"entries_verified\":{},\"entries_unverified\":{},\"bytes_read\":{},\"decompressed_bytes\":{}}}",
+                v.entries_verified, v.entries_unverified, v.bytes_read, v.decompressed_bytes
+            ),
+            None => "null".to_string(),
+        }
     )
 }
 
