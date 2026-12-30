@@ -46,7 +46,7 @@ strict` be the extraction step.
 
 Drag a ZIP/TAR/gzip/bzip2 archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, legacy-encoding filename mojibake. The app never extracts and never modifies the file (controlled extraction is CLI-only: `unpackvet extract --policy strict`).
 
-**[⬇️ Download the desktop app (v0.5.3, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.3)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
+**[⬇️ Download the desktop app (v0.5.4, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.4)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
 
 ## Install (one line / let your AI do it / manual)
 
@@ -111,6 +111,20 @@ unpackvet covers two slices of the archive workflow: the
 
 ## Status
 
+v0.5.4 — **version-control metadata warning** (new warn-level
+`VCS_METADATA`: an entry path containing a `.git`/`.hg`/`.svn`
+component — case variants like `.GIT/` and the Windows-stripped
+`.git./` count too — can plant executable hooks (`.git/hooks/*`,
+`[hooks]` in `.hg/hgrc`) or rewrite repo config
+(`core.fsmonitor`/`hooksPath` in `.git/config`) when extracted
+into an existing repository, so later git/hg commands may run
+code from the archive. Normal source archives carry no `.git`,
+so false positives are rare; a deliberate full-repo restore is
+legitimate, so this warns by default instead of hard-refusing,
+and the `strict`/`agent`/`release` presets escalate it to high
+and block, in `extract` too. `.gitignore`, `.gitmodules` and
+`.github/` are not flagged. SARIF rule registered; demo page
+mirrors it.)
 v0.5.3 — **Windows trailing-dot/space collisions blocked** (new
 high `WINDOWS_NAME_COLLISION`: Windows strips trailing dots and
 spaces from every path component, so `a.txt` + `a.txt.` — or
@@ -245,8 +259,8 @@ unpackvet mcp [--lang zh|en]   # MCP server (stdio, read-only check_archive)
 | `strict-ci` | `warn` | 50 | none (any warning blocks) |
 | `windows` | `high` | 100 | `WINDOWS_RESERVED`/`LONG_PATH`/`CASE_COLLISION` warn→high |
 | `linux` | `high` | 100 | `SYMLINK`/`HARDLINK` warn→high; `WINDOWS_RESERVED`/`LONG_PATH` warn→info; `CASE_COLLISION`/`NORMALIZATION_COLLISION`/`WINDOWS_NAME_COLLISION` →info |
-| `agent` | `warn` | 50 | `NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN`/`BZIP2_INNER_UNKNOWN`/`ENCODING_LEGACY`/`EXECUTABLE`/`ENCRYPTED` warn→high (a recursively checked-clean nested archive is `info` and does not block) |
-| `release` | `warn` | 20 | `DUPLICATE_ENTRY`/`CASE_COLLISION`/`ENCODING_LEGACY`/`NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN`/`BZIP2_INNER_UNKNOWN` warn→high |
+| `agent` | `warn` | 50 | `NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN`/`BZIP2_INNER_UNKNOWN`/`ENCODING_LEGACY`/`EXECUTABLE`/`ENCRYPTED`/`VCS_METADATA` warn→high (a recursively checked-clean nested archive is `info` and does not block) |
+| `release` | `warn` | 20 | `DUPLICATE_ENTRY`/`CASE_COLLISION`/`ENCODING_LEGACY`/`NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN`/`BZIP2_INNER_UNKNOWN`/`VCS_METADATA` warn→high |
 
 ### Safe extraction (`extract`)
 
@@ -318,7 +332,7 @@ can waive**:
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.5.3
+- uses: xiaoyuzhou21/unpackvet@v0.5.4
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -380,7 +394,7 @@ unpackvet check examples/evil.zip --json --lang en
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -498,6 +512,7 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 | `CASE_COLLISION`           | high     | Two entries differ only by case (`Readme.md` vs `README.md`) — they collide on case-insensitive filesystems. |
 | `NORMALIZATION_COLLISION`  | high     | Two entries are the same name in different Unicode spellings (NFC vs NFD, e.g. `café.txt` with U+00E9 vs e + U+0301) — they collide on normalization-insensitive filesystems (macOS APFS/HFS+); `extract` refuses them (except `--policy linux`). Canonical decomposition table is Unicode 15.0; compatibility forms (ﬁ etc.) are not folded. |
 | `WINDOWS_NAME_COLLISION`   | high     | Two entries are the same path on Windows once trailing dots/spaces are stripped from every component (`a.txt` vs `a.txt.`, `dir./x.txt` vs `dir/x.txt`) — they overwrite each other on Windows; `extract` refuses them (except `--policy linux`). A lone trailing dot/space is `WINDOWS_RESERVED` warn-only. |
+| `VCS_METADATA`             | warn     | An entry path contains a version-control metadata component (`.git`/`.hg`/`.svn`, including `.GIT/` and `.git./` variants): extracting into an existing repository can plant executable hooks or rewrite repo config (e.g. `core.fsmonitor` in `.git/config`), so later git/hg commands may run code from the archive. Warn by default (a deliberate full-repo restore is legitimate); `strict`/`agent`/`release` escalate to high and block. `.gitignore`/`.gitmodules`/`.github/` are not flagged. |
 | `UNSUPPORTED_FORMAT`       | high, exit `2` | xz/zstd-compressed TAR, RAR, 7z etc. — explicitly reported, never pretended checked. |
 | `GZIP_INNER_UNKNOWN` / `BZIP2_INNER_UNKNOWN` | warn | Single-file gzip/bzip2 with unknown inner type: the whole stream was verified and its size measured, but only the outer layer was checked; inner contents were not checked. |
 | `MALWARE_DETECTED` | critical (`--content-scan`) | External ClamAV flags the entry contents as malware (signature in message). |

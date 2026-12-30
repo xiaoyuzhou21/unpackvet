@@ -219,6 +219,7 @@ impl Policy {
                 "WINDOWS_RESERVED",
                 "LONG_PATH",
                 "UNSUPPORTED_ENTRY",
+                "VCS_METADATA",
             ],
             Policy::Windows => &["WINDOWS_RESERVED", "LONG_PATH", "CASE_COLLISION"],
             Policy::Linux => &["SYMLINK", "HARDLINK"],
@@ -230,6 +231,7 @@ impl Policy {
                 "ENCODING_LEGACY",
                 "EXECUTABLE",
                 "ENCRYPTED",
+                "VCS_METADATA",
             ],
             Policy::Release => &[
                 "DUPLICATE_ENTRY",
@@ -239,6 +241,7 @@ impl Policy {
                 "NESTED_LIMIT",
                 "GZIP_INNER_UNKNOWN",
                 "BZIP2_INNER_UNKNOWN",
+                "VCS_METADATA",
             ],
             _ => &[],
         };
@@ -4616,6 +4619,41 @@ fn build_report(
             }
         }
 
+        // 版本控制元数据（.git/.hg/.svn）：解压进已有仓库会埋入
+        // 可执行 hooks（.git/hooks/*、.hg/hgrc 的 [hooks]）或改写
+        // 配置（.git/config 的 core.fsmonitor/hooksPath），之后
+        // 任何 git/hg 命令都可能执行包里带来的代码。大小写不敏感
+        // 文件系统上 .GIT/ 同样落进 .git，Windows 还剥尾点/空格
+        // （.git./ 同理），故按剥尾点/空格+小写比对。正常源码包
+        // （git archive / GitHub 源码 zip）不含 .git，误报面小；
+        // 整仓备份恢复是正当用途，故只 warn、不硬拒（strict/
+        // agent/release 预设升 high 阻断）。
+        for comp in name.replace('\\', "/").split('/') {
+            let norm = comp.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+            if matches!(norm.as_str(), ".git" | ".hg" | ".svn") {
+                findings.push(Finding::new(
+                    Severity::Warn,
+                    "VCS_METADATA",
+                    name.clone(),
+                    if lang.is_zh() {
+                        format!(
+                            "含版本控制元数据「{comp}」：解压进已有仓库可能埋入可执行 hooks 或改写仓库配置（如 .git/hooks、.git/config 的 core.fsmonitor），之后跑 git/hg 命令就可能执行包里带来的代码"
+                        )
+                    } else {
+                        format!(
+                            "contains version-control metadata \"{comp}\": extracting into an existing repository can plant executable hooks or rewrite repo config (e.g. .git/hooks, core.fsmonitor in .git/config), so later git/hg commands may run code from this archive"
+                        )
+                    },
+                    pick(
+                        lang,
+                        "不要解压进已有仓库；确需整仓备份恢复时先核对 hooks 与 config 内容",
+                        "do not extract into an existing repository; for a deliberate full-repo restore, inspect the hooks and config first",
+                    ),
+                ));
+                break;
+            }
+        }
+
         // Windows 保留名 / 非法字符 / 结尾点空格。
         for comp in name.replace('\\', "/").split('/') {
             if comp.is_empty() || comp == "." || comp == ".." {
@@ -6218,6 +6256,11 @@ const SARIF_RULES: &[(&str, &str, &str)] = &[
     (
         "WINDOWS_RESERVED",
         "Windows reserved name or illegal characters",
+        "warning",
+    ),
+    (
+        "VCS_METADATA",
+        "Version-control metadata entry (.git/.hg/.svn) can plant hooks or rewrite repo config",
         "warning",
     ),
     (

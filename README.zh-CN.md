@@ -37,7 +37,7 @@ CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入�
 
 把 ZIP / TAR / tar.gz / tar.bz2 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码文件名乱码。App 只读、永不解压落盘、不改原文件（受控解压仅 CLI：`unpackvet extract --policy strict`）。
 
-**[⬇️ 下载桌面 App（v0.5.3，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.3)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
+**[⬇️ 下载桌面 App（v0.5.4，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.4)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
 
 ## 安装（一键 / 让 AI 装 / 手动）
 
@@ -91,6 +91,16 @@ unpackvet 覆盖压缩包工作流的两个切片：**解压前检查**（`check
 
 ## 状态
 
+v0.5.4——**版本控制元数据警告**（新增 warn 级 `VCS_METADATA`：
+条目路径含 `.git`/`.hg`/`.svn` 段——大小写变体 `.GIT/` 与
+Windows 剥尾点后的 `.git./` 同样命中——解压进已有仓库可能埋入
+可执行 hooks（`.git/hooks/*`、`.hg/hgrc` 的 `[hooks]`）或改写
+仓库配置（`.git/config` 的 `core.fsmonitor`/`hooksPath`），之后
+跑 git/hg 命令就可能执行包里带来的代码。正常源码包不含 `.git`，
+误报面小；整仓备份恢复是正当用途，所以默认只警告、不硬拒，
+`strict`/`agent`/`release` 策略升为 high 阻断，`extract` 同口径。
+`.gitignore`/`.gitmodules`/`.github/` 不报。SARIF 规则已注册，
+演示页同步。）
 v0.5.3——**Windows 尾点/空格同路径碰撞阻断**（新增 high 级
 `WINDOWS_NAME_COLLISION`：Windows 会剥掉每段路径结尾的点和空格，
 `a.txt` 与 `a.txt.`（或 `a.txt `、`dir./x.txt` 与 `dir/x.txt`）
@@ -205,8 +215,8 @@ unpackvet mcp [--lang zh|en]   # MCP 服务器（stdio，只读 check_archive）
 | `strict-ci` | `warn` | 50 | 无（任何警告即拦截） |
 | `windows` | `high` | 100 | `WINDOWS_RESERVED`/`LONG_PATH`/`CASE_COLLISION` 警告→高 |
 | `linux` | `high` | 100 | `SYMLINK`/`HARDLINK` 警告→高；`WINDOWS_RESERVED`/`LONG_PATH` 警告→提示；`CASE_COLLISION`/`NORMALIZATION_COLLISION`/`WINDOWS_NAME_COLLISION`→提示 |
-| `agent` | `warn` | 50 | `NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN`/`BZIP2_INNER_UNKNOWN`/`ENCODING_LEGACY`/`EXECUTABLE`/`ENCRYPTED` 警告→高（递归查过且干净的嵌套包是 `info`，不拦截） |
-| `release` | `warn` | 20 | `DUPLICATE_ENTRY`/`CASE_COLLISION`/`ENCODING_LEGACY`/`NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN`/`BZIP2_INNER_UNKNOWN` 警告→高 |
+| `agent` | `warn` | 50 | `NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN`/`BZIP2_INNER_UNKNOWN`/`ENCODING_LEGACY`/`EXECUTABLE`/`ENCRYPTED`/`VCS_METADATA` 警告→高（递归查过且干净的嵌套包是 `info`，不拦截） |
+| `release` | `warn` | 20 | `DUPLICATE_ENTRY`/`CASE_COLLISION`/`ENCODING_LEGACY`/`NESTED_ARCHIVE`/`NESTED_LIMIT`/`GZIP_INNER_UNKNOWN`/`BZIP2_INNER_UNKNOWN`/`VCS_METADATA` 警告→高 |
 
 ### 受控安全解压（`extract`）
 
@@ -262,7 +272,7 @@ unpackvet extract release.tar.gz --to ./out --policy strict --json
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.5.3
+- uses: xiaoyuzhou21/unpackvet@v0.5.4
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -317,7 +327,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -423,6 +433,7 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
 | `CASE_COLLISION`           | high   | 两个条目仅大小写不同（`Readme.md` 与 `README.md`），在大小写不敏感的文件系统上会冲突。 |
 | `NORMALIZATION_COLLISION`  | high   | 两个条目是同一名字的不同 Unicode 写法（NFC 与 NFD，如 `café.txt` 的 U+00E9 与 e+U+0301），在规范化不敏感的文件系统（macOS APFS/HFS+）上会冲突；`extract` 拒绝解压（`--policy linux` 除外）。正规分解表为 Unicode 15.0，兼容形式（ﬁ 等）不折叠。 |
 | `WINDOWS_NAME_COLLISION`   | high   | 两个条目在 Windows 上剥掉每段结尾的点/空格后是同一路径（`a.txt` 与 `a.txt.`、`dir./x.txt` 与 `dir/x.txt`），解压会互相覆盖；`extract` 拒绝解压（`--policy linux` 除外）。单个尾点/空格只报 `WINDOWS_RESERVED` warn。 |
+| `VCS_METADATA`             | warn   | 条目路径含版本控制元数据段（`.git`/`.hg`/`.svn`，含 `.GIT/`、`.git./` 变体）：解压进已有仓库可能埋入可执行 hooks 或改写仓库配置（如 `.git/config` 的 `core.fsmonitor`），之后跑 git/hg 命令可能执行包里代码。默认警告（整仓备份恢复是正当用途），`strict`/`agent`/`release` 策略升 high 阻断；`.gitignore`/`.gitmodules`/`.github/` 不报。 |
 | `UNSUPPORTED_FORMAT`       | high，退出码 `2` | xz/zstd 压缩 TAR、RAR、7z 等明确报告，不假装检查过。          |
 | `GZIP_INNER_UNKNOWN` / `BZIP2_INNER_UNKNOWN` | warn | 单文件 gzip/bzip2 内层类型不明：整流已校验、大小已实测，但只体检了外层，内层内容未检查。 |
 | `MALWARE_DETECTED` | critical（`--content-scan`） | 外部 ClamAV 判定条目内容为恶意软件（签名在消息里）。 |

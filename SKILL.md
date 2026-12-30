@@ -68,7 +68,7 @@ and do not extract first and check later.
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "file": "downloads.zip",
   "format": "zip",
   "entries": 128,
@@ -178,6 +178,7 @@ and do not extract first and check later.
 | `CASE_COLLISION` | high | Block; entries collide on case-insensitive filesystems. |
 | `NORMALIZATION_COLLISION` | high | Block; same name in different Unicode spellings (NFC/NFD), collide on normalization-insensitive filesystems (macOS APFS). |
 | `WINDOWS_NAME_COLLISION` | high | Block; same path on Windows after trailing dot/space stripping (`a.txt` vs `a.txt.`), overwrite each other on Windows. |
+| `VCS_METADATA` | warn | Warn; entry path contains `.git`/`.hg`/`.svn` metadata (incl. `.GIT/`, `.git./`) — extracting into an existing repo can plant hooks or rewrite repo config so later git/hg commands run archive code. Do not extract into an existing repository; `strict`/`agent`/`release` escalate to high and block. |
 | `DUPLICATE_ENTRY` | warn | Warn; same canonical extraction path (`./a.txt` = `a.txt`); later entries silently overwrite earlier ones. |
 | `PATH_CONFLICT` | high | Block; directory and file claim one path (`d/` + `d`) or entry under a file (`a` + `a/b.txt`); extraction depends on order/tool. |
 | `WINDOWS_RESERVED` | warn | Warn; extraction on Windows will fail or rename. |

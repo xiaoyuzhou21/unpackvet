@@ -946,6 +946,77 @@ fn windows_reserved_edge_cases() {
 }
 
 #[test]
+fn vcs_metadata_warns_and_escalates() {
+    // .git/hooks + .git/config extracted into an existing repo plant
+    // executable hooks / fsmonitor config; .GIT/ lands in .git on
+    // case-insensitive filesystems and .git./ after Win32 trailing
+    // dot stripping. Warn by default (full-repo restore is legit),
+    // high under agent/release presets.
+    let flagged = [
+        ".git/hooks/pre-commit",
+        ".git/config",
+        ".GIT/hooks/pre-commit",
+        ".git./hooks/pre-commit",
+        "repo/.hg/hgrc",
+        ".svn/entries",
+        ".git",
+    ];
+    for name in flagged {
+        let bytes = build_zip(&[z(name, b"x")]);
+        let (code, stdout, _) = run_unpackvet("vcs.zip", &bytes, &["--json"]);
+        assert_eq!(code, 0, "{name:?} is warn-only by default: {stdout}");
+        assert_eq!(
+            stdout.matches("\"code\":\"VCS_METADATA\"").count(),
+            1,
+            "{name:?} must be flagged exactly once: {stdout}"
+        );
+        assert!(
+            stdout.contains("\"severity\":\"warn\""),
+            "{name:?}: {stdout}"
+        );
+    }
+    let bytes = build_zip(&[z(".git/hooks/pre-commit", b"x")]);
+    for policy in ["agent", "release", "strict"] {
+        let (code, stdout, _) = run_unpackvet("vcs.zip", &bytes, &["--json", "--policy", policy]);
+        assert_eq!(code, 1, "{policy} must block VCS_METADATA: {stdout}");
+        assert!(
+            stdout.contains("\"severity\":\"high\""),
+            "{policy}: {stdout}"
+        );
+    }
+    let clean = [
+        ".gitignore",
+        ".gitmodules",
+        "git/config",
+        "a.git/x.txt",
+        ".github/workflows/ci.yml",
+    ];
+    for name in clean {
+        let bytes = build_zip(&[z(name, b"x")]);
+        let (code, stdout, _) = run_unpackvet("vcs.zip", &bytes, &["--json"]);
+        assert_eq!(code, 0, "{name:?}: {stdout}");
+        assert!(
+            !stdout.contains("VCS_METADATA"),
+            "{name:?} must not be flagged: {stdout}"
+        );
+    }
+    // Extract: warn-only by default (a deliberate full-repo restore
+    // stays possible), refused under --policy agent with nothing
+    // written.
+    let bytes = build_zip(&[z(".git/hooks/pre-commit", b"x"), z("a.txt", b"1")]);
+    let (code, stdout, _, dir, dest) = run_extract("vcs.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("VCS_METADATA"), "{stdout}");
+    assert!(dest.join("a.txt").exists(), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+    let (code, stdout, _, dir, dest) =
+        run_extract("vcs.zip", &bytes, &["--json", "--policy", "agent"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!dest.exists(), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn zip_symlink_escape_blocks() {
     // Target is read from the data region: an absolute target is
     // high and blocks at the default --fail-on high.

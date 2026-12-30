@@ -10,6 +10,27 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.4] — 2026-12-30
+
+### Added
+
+- **New `VCS_METADATA` (warn)**: an entry path containing a
+  `.git`, `.hg` or `.svn` component — including case variants
+  (`.GIT/`, which lands in `.git` on case-insensitive
+  filesystems) and Windows trailing-dot forms (`.git./`) — is
+  flagged, because extracting it into an existing repository can
+  plant executable hooks (`.git/hooks/*`, `[hooks]` in
+  `.hg/hgrc`) or rewrite repo config (`core.fsmonitor` /
+  `hooksPath` in `.git/config`), so later git/hg commands may
+  run code from the archive. Normal source archives
+  (`git archive`, GitHub source zips) carry no `.git`, and a
+  deliberate full-repo restore is legitimate, so this warns by
+  default rather than hard-refusing; the `strict`, `agent` and
+  `release` presets escalate it to high and block, in `extract`
+  too (nothing written). `.gitignore`, `.gitmodules` and
+  `.github/` are not flagged. SARIF rule registered; demo page
+  mirrors the check.
+
 ## [0.5.3] — 2026-12-30
 
 ### Fixed
