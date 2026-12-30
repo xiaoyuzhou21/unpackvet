@@ -426,6 +426,9 @@ zh:{
     vcsMetadata:function(name){return ["版本控制元数据："+name,
       "包里带 .git/.hg/.svn 元数据。解压进已有仓库可能埋入可执行 hooks 或改写仓库配置（如 .git/hooks、.git/config 的 core.fsmonitor），之后跑 git/hg 命令就可能执行包里带来的代码。命令行版报 VCS_METADATA（默认警告，strict/agent/release 策略升为高并拦截）。",
       "不要解压进已有仓库；确需整仓备份恢复时先核对 hooks 与 config 内容。"];},
+    autorunConfig:function(name){return ["自动执行配置："+name,
+      "包里带不用手动运行就会自己执行的配置（.vscode/tasks.json 打开文件夹自动跑、.devcontainer 生命周期命令、autostart/LaunchAgents/systemd user/Windows 启动文件夹/cron、shell 启动文件、.envrc、PowerShell profile）。解压到对应位置后，打开文件夹/登录/开终端就可能执行包里带来的命令。命令行版报 AUTORUN_CONFIG（默认警告，strict/agent/release 策略升为高并拦截）。",
+      "先打开看清里面要执行的命令；来源不明时不要解压进家目录或项目根目录。"];},
     windowsCollision:function(a,b){return ["Windows 同路径冲突："+a+" 与 "+b,
       "Windows 会剥掉每段结尾的点和空格（a.txt. 落到 a.txt），两个条目在 Windows 上是同一路径，会互相覆盖。",
       "不要直接解压，让发送方去掉尾点/空格改名，或只在 Linux 上处理。"];},
@@ -527,6 +530,9 @@ en:{
     vcsMetadata:function(name){return ["Version-control metadata: "+name,
       "The archive carries .git/.hg/.svn metadata. Extracting into an existing repository can plant executable hooks or rewrite repo config (e.g. .git/hooks, core.fsmonitor in .git/config), so later git/hg commands may run code from this archive. The CLI reports VCS_METADATA (warn by default, high and blocking under strict/agent/release).",
       "Do not extract into an existing repository; for a deliberate full-repo restore, inspect the hooks and config first."];},
+    autorunConfig:function(name){return ["Auto-run configuration: "+name,
+      "The archive carries configuration that executes by itself once in place (.vscode/tasks.json folder-open tasks, .devcontainer lifecycle commands, autostart/LaunchAgents/systemd user/Windows Startup/cron, shell startup files, .envrc, PowerShell profiles). Opening the folder, logging in, or starting a terminal may run commands from this archive. The CLI reports AUTORUN_CONFIG (warn by default, high and blocking under strict/agent/release).",
+      "Read the commands inside first; if the source is untrusted, do not extract it into a home directory or project root."];},
     windowsCollision:function(a,b){return ["Windows path collision: "+a+" vs "+b,
       "Windows strips trailing dots and spaces from every component (a.txt. lands on a.txt), so the two entries are one path on Windows and overwrite each other.",
       "Do not extract directly; ask the sender to rename without trailing dots/spaces, or handle it on Linux."];},
@@ -640,6 +646,23 @@ function analyze(entries){
       if(!vcsSeg&&(norm===".git"||norm===".hg"||norm===".svn")) vcsSeg=seg;
     });
     if(vcsSeg) add("warn",f.vcsMetadata(name));
+
+    var segsN=segments.map(function(seg){return seg.replace(/[. ]+$/,"").toLowerCase();})
+      .filter(function(seg){return seg&&seg!==".";});
+    var baseN=segsN[segsN.length-1]||"",parentN=segsN[segsN.length-2]||"";
+    var joinedN="/"+segsN.join("/")+"/";
+    var autorun=!e.isDir&&(
+      (parentN===".vscode"&&baseN==="tasks.json")||
+      segsN.indexOf(".devcontainer")>=0||baseN===".devcontainer.json"||
+      (joinedN.indexOf("/.config/autostart/")>=0&&/\.desktop$/.test(baseN))||
+      ((parentN==="launchagents"||parentN==="launchdaemons")&&/\.plist$/.test(baseN))||
+      (joinedN.indexOf("/systemd/user/")>=0&&parentN!=="systemd")||
+      joinedN.indexOf("/start menu/programs/startup/")>=0||
+      segsN.some(function(seg){return ["cron.d","cron.daily","cron.hourly","cron.weekly","cron.monthly"].indexOf(seg)>=0;})||
+      [".bashrc",".bash_profile",".bash_login",".bash_aliases",".zshrc",".zshenv",".zprofile",".zlogin",".profile"].indexOf(baseN)>=0||
+      baseN===".envrc"||/_profile\.ps1$/.test(baseN)||
+      (joinedN.indexOf("/.config/fish/")>=0&&(baseN==="config.fish"||(joinedN.indexOf("/conf.d/")>=0&&/\.fish$/.test(baseN)))));
+    if(autorun) add("warn",f.autorunConfig(name));
 
     if(/(^|\/)__MACOSX\//.test(name)||/(^|\/)\.DS_Store$/.test(name))
       add("info",f.noise(name));

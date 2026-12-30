@@ -21,7 +21,7 @@ PATH 时明确报错（退出码 2），不会假装通过。
 ```yaml
 repos:
   - repo: https://github.com/xiaoyuzhou21/unpackvet
-    rev: v0.5.4
+    rev: v0.5.5
     hooks:
       - id: unpackvet-check
         # args: [--max-ratio, "50", --lang, zh]  # 可选：更严的炸弹比例 / 中文报告
@@ -63,7 +63,7 @@ Add this to your `.pre-commit-config.yaml` (use the latest tag for `rev`):
 ```yaml
 repos:
   - repo: https://github.com/xiaoyuzhou21/unpackvet
-    rev: v0.5.4
+    rev: v0.5.5
     hooks:
       - id: unpackvet-check
         # args: [--max-ratio, "50", --lang, en]  # optional: stricter bomb ratio

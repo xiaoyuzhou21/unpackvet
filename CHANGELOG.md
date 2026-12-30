@@ -10,6 +10,30 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.5] — 2026-12-31
+
+### Added
+
+- **New `AUTORUN_CONFIG` (warn)**: entries that execute by
+  themselves once extracted into place — no double-click or
+  manual launch needed — are flagged: `.vscode/tasks.json`
+  (a task can be set to `runOn: folderOpen`), `.devcontainer/`
+  lifecycle commands, `.config/autostart/*.desktop`,
+  `LaunchAgents`/`LaunchDaemons` `.plist` files, `systemd/user/`
+  units, the Windows `Start Menu/Programs/Startup` folder,
+  `cron.d`/`cron.daily`-style jobs, shell startup files
+  (`.bashrc`/`.zshrc`/`.profile` etc.), fish startup config,
+  `.envrc` (direnv) and PowerShell `*_profile.ps1` profiles.
+  Matching is by normalised path components (case variants and
+  Windows trailing-dot forms count). A dotfiles/home backup
+  legitimately carries these, so this warns by default rather
+  than hard-refusing; the `strict`, `agent` and `release`
+  presets escalate it to high and block, in `extract` too
+  (nothing written). `.vscode/settings.json`/`launch.json`,
+  `.github/workflows/*` (needs a deliberate commit+push) and
+  `Makefile`/`package.json` (explicit invocation) are not
+  flagged. SARIF rule registered; demo page mirrors the check.
+
 ## [0.5.4] — 2026-12-30
 
 ### Added

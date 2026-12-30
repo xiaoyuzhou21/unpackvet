@@ -220,6 +220,7 @@ impl Policy {
                 "LONG_PATH",
                 "UNSUPPORTED_ENTRY",
                 "VCS_METADATA",
+                "AUTORUN_CONFIG",
             ],
             Policy::Windows => &["WINDOWS_RESERVED", "LONG_PATH", "CASE_COLLISION"],
             Policy::Linux => &["SYMLINK", "HARDLINK"],
@@ -232,6 +233,7 @@ impl Policy {
                 "EXECUTABLE",
                 "ENCRYPTED",
                 "VCS_METADATA",
+                "AUTORUN_CONFIG",
             ],
             Policy::Release => &[
                 "DUPLICATE_ENTRY",
@@ -242,6 +244,7 @@ impl Policy {
                 "GZIP_INNER_UNKNOWN",
                 "BZIP2_INNER_UNKNOWN",
                 "VCS_METADATA",
+                "AUTORUN_CONFIG",
             ],
             _ => &[],
         };
@@ -3862,6 +3865,121 @@ pub(crate) fn is_invisible_char(c: char) -> bool {
     )
 }
 
+/// Auto-run configuration: files that execute code by themselves
+/// once they land in the right place and the user merely opens the
+/// folder, logs in, or starts a shell — no double-click needed.
+/// Returns a (zh, en) label for the matched kind. Matching is by
+/// normalised path components (lowercase, Windows trailing
+/// dot/space stripped), so `.VSCode/Tasks.JSON` and
+/// `.vscode/tasks.json.` count too. Deliberately narrow:
+/// `.vscode/settings.json`/`launch.json` do not auto-run,
+/// `.github/workflows/*` needs a deliberate commit+push, and
+/// `Makefile`/`package.json` need explicit invocation — none of
+/// those are flagged. A dotfiles/home backup legitimately carries
+/// these, so the finding is warn by default (strict/agent/release
+/// escalate), never a hard refusal.
+fn autorun_config_kind(name: &str) -> Option<(&'static str, &'static str)> {
+    let comps: Vec<String> = name
+        .replace('\\', "/")
+        .split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .map(|c| c.trim_end_matches(['.', ' ']).to_ascii_lowercase())
+        .collect();
+    let base = comps.last()?.as_str();
+    let parent = comps.len().checked_sub(2).map(|i| comps[i].as_str());
+    let has_seq = |seq: &[&str]| {
+        comps
+            .windows(seq.len())
+            .any(|w| w.iter().map(String::as_str).eq(seq.iter().copied()))
+    };
+    if parent == Some(".vscode") && base == "tasks.json" {
+        return Some((
+            "VS Code 任务配置（.vscode/tasks.json，任务可设为打开文件夹时自动运行）",
+            "VS Code task config (.vscode/tasks.json; a task can be set to run automatically when the folder is opened)",
+        ));
+    }
+    if comps.iter().any(|c| c == ".devcontainer") || base == ".devcontainer.json" {
+        return Some((
+            "Dev Container 配置（.devcontainer，生命周期命令会在容器创建/启动时自动执行）",
+            "Dev Container config (.devcontainer; lifecycle commands run automatically when the container is created/started)",
+        ));
+    }
+    if has_seq(&[".config", "autostart"]) && base.ends_with(".desktop") {
+        return Some((
+            "桌面自启动项（.config/autostart/*.desktop，登录桌面时自动运行）",
+            "desktop autostart entry (.config/autostart/*.desktop; runs at desktop login)",
+        ));
+    }
+    if matches!(parent, Some("launchagents" | "launchdaemons")) && base.ends_with(".plist") {
+        return Some((
+            "macOS launchd 自启动项（LaunchAgents/LaunchDaemons 的 .plist，登录/开机时自动运行）",
+            "macOS launchd autostart entry (LaunchAgents/LaunchDaemons .plist; runs at login/boot)",
+        ));
+    }
+    if has_seq(&["systemd", "user"]) && parent != Some("systemd") {
+        return Some((
+            "systemd 用户单元（systemd/user/*，启用后随用户会话自动运行）",
+            "systemd user unit (systemd/user/*; once enabled it runs with the user session)",
+        ));
+    }
+    if has_seq(&["start menu", "programs", "startup"]) {
+        return Some((
+            "Windows 启动文件夹项（Start Menu/Programs/Startup，登录时自动运行）",
+            "Windows Startup-folder entry (Start Menu/Programs/Startup; runs at login)",
+        ));
+    }
+    if comps.iter().any(|c| {
+        matches!(
+            c.as_str(),
+            "cron.d" | "cron.daily" | "cron.hourly" | "cron.weekly" | "cron.monthly"
+        )
+    }) || (has_seq(&["spool", "cron"]) && base == "crontab")
+    {
+        return Some((
+            "cron 定时任务（cron.d/cron.daily 等，按计划自动执行）",
+            "cron job (cron.d/cron.daily etc.; runs on schedule)",
+        ));
+    }
+    if has_seq(&[".config", "fish", "conf.d"]) && base.ends_with(".fish")
+        || (has_seq(&[".config", "fish"]) && base == "config.fish")
+    {
+        return Some((
+            "fish shell 启动配置（.config/fish，每次开 shell 自动执行）",
+            "fish shell startup config (.config/fish; runs in every new shell)",
+        ));
+    }
+    if matches!(
+        base,
+        ".bashrc"
+            | ".bash_profile"
+            | ".bash_login"
+            | ".bash_aliases"
+            | ".zshrc"
+            | ".zshenv"
+            | ".zprofile"
+            | ".zlogin"
+            | ".profile"
+    ) {
+        return Some((
+            "shell 启动文件（.bashrc/.zshrc 等，解压进家目录后每次开终端自动执行）",
+            "shell startup file (.bashrc/.zshrc etc.; extracted into a home directory it runs in every new terminal)",
+        ));
+    }
+    if base == ".envrc" {
+        return Some((
+            "direnv 配置（.envrc，进入目录时经 direnv 自动执行）",
+            "direnv config (.envrc; direnv runs it when entering the directory)",
+        ));
+    }
+    if base.ends_with("_profile.ps1") {
+        return Some((
+            "PowerShell 配置文件（*_profile.ps1，每次开 PowerShell 自动执行）",
+            "PowerShell profile (*_profile.ps1; runs in every new PowerShell session)",
+        ));
+    }
+    None
+}
+
 fn extensions(name: &str) -> Vec<String> {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let mut parts = base.split('.');
@@ -4651,6 +4769,37 @@ fn build_report(
                     ),
                 ));
                 break;
+            }
+        }
+
+        // 自动执行配置（AUTORUN_CONFIG）：不用双击、不用运行命令，
+        // 落到对的位置后打开文件夹/登录/开终端就自己执行——
+        // .vscode/tasks.json（runOn: folderOpen）、.devcontainer
+        // 生命周期命令、autostart/LaunchAgents/systemd user/
+        // Windows 启动文件夹/cron、shell 启动文件、.envrc、
+        // PowerShell profile。dotfiles/家目录备份带这些是正当
+        // 用途，故 warn 不硬拒（strict/agent/release 升 high）。
+        if !e.is_dir {
+            if let Some((kind_zh, kind_en)) = autorun_config_kind(name) {
+                findings.push(Finding::new(
+                    Severity::Warn,
+                    "AUTORUN_CONFIG",
+                    name.clone(),
+                    if lang.is_zh() {
+                        format!(
+                            "含自动执行配置：{kind_zh}。解压到对应位置后无需手动运行，打开文件夹/登录/开终端就可能执行包里带来的命令"
+                        )
+                    } else {
+                        format!(
+                            "contains auto-run configuration: {kind_en}. Extracted into place it needs no manual launch — opening the folder, logging in, or starting a terminal may run commands from this archive"
+                        )
+                    },
+                    pick(
+                        lang,
+                        "先打开看清里面要执行的命令再决定是否解压到对应位置；来源不明时不要解压进家目录/项目根目录",
+                        "read the commands inside before extracting it into place; if the source is untrusted, do not extract it into a home directory or project root",
+                    ),
+                ));
             }
         }
 
@@ -6261,6 +6410,11 @@ const SARIF_RULES: &[(&str, &str, &str)] = &[
     (
         "VCS_METADATA",
         "Version-control metadata entry (.git/.hg/.svn) can plant hooks or rewrite repo config",
+        "warning",
+    ),
+    (
+        "AUTORUN_CONFIG",
+        "Auto-run configuration entry (VS Code tasks, devcontainer, autostart, shell startup) executes without manual launch",
         "warning",
     ),
     (

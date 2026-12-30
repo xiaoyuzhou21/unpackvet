@@ -1017,6 +1017,97 @@ fn vcs_metadata_warns_and_escalates() {
 }
 
 #[test]
+fn autorun_config_warns_and_escalates() {
+    // Files that execute by themselves once in place: VS Code
+    // folderOpen tasks, devcontainer lifecycle commands, desktop/
+    // launchd/systemd/Windows autostart, cron, shell startup,
+    // direnv, PowerShell profiles. Warn by default (dotfiles
+    // backups are legitimate), high under strict/agent/release.
+    let flagged = [
+        ".vscode/tasks.json",
+        "proj/.VSCode/Tasks.JSON",
+        ".devcontainer/devcontainer.json",
+        ".devcontainer.json",
+        ".config/autostart/evil.desktop",
+        "Library/LaunchAgents/com.evil.plist",
+        "LaunchDaemons/com.evil.plist",
+        ".config/systemd/user/evil.service",
+        "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/evil.lnk",
+        "etc/cron.d/evil",
+        "etc/cron.daily/evil",
+        ".bashrc",
+        "home/user/.zshrc",
+        ".envrc",
+        ".config/fish/config.fish",
+        ".config/fish/conf.d/evil.fish",
+        "Documents/PowerShell/Microsoft.PowerShell_profile.ps1",
+    ];
+    for name in flagged {
+        let bytes = build_zip(&[z(name, b"x")]);
+        let (code, stdout, _) = run_unpackvet("autorun.zip", &bytes, &["--json"]);
+        assert_eq!(code, 0, "{name:?} is warn-only by default: {stdout}");
+        assert_eq!(
+            stdout.matches("\"code\":\"AUTORUN_CONFIG\"").count(),
+            1,
+            "{name:?} must be flagged exactly once: {stdout}"
+        );
+        assert!(
+            stdout.contains("\"severity\":\"warn\""),
+            "{name:?}: {stdout}"
+        );
+    }
+    let bytes = build_zip(&[z(".vscode/tasks.json", b"x")]);
+    for policy in ["agent", "release", "strict"] {
+        let (code, stdout, _) =
+            run_unpackvet("autorun.zip", &bytes, &["--json", "--policy", policy]);
+        assert_eq!(code, 1, "{policy} must block AUTORUN_CONFIG: {stdout}");
+        assert!(
+            stdout.contains("\"severity\":\"high\""),
+            "{policy}: {stdout}"
+        );
+    }
+    // Not auto-run: editor settings/launch configs, CI workflows
+    // (need a deliberate commit+push), build files (explicit
+    // invocation), plain documents and lookalike names.
+    let clean = [
+        ".vscode/settings.json",
+        ".vscode/launch.json",
+        ".github/workflows/ci.yml",
+        "Makefile",
+        "package.json",
+        "tasks.json",
+        "docs/bashrc.txt",
+        "autostart/readme.txt",
+        ".config/autostart/readme.txt",
+        "Library/LaunchAgents/readme.txt",
+        "profile.ps1",
+        "src/main.rs",
+    ];
+    for name in clean {
+        let bytes = build_zip(&[z(name, b"x")]);
+        let (code, stdout, _) = run_unpackvet("autorun.zip", &bytes, &["--json"]);
+        assert_eq!(code, 0, "{name:?}: {stdout}");
+        assert!(
+            !stdout.contains("AUTORUN_CONFIG"),
+            "{name:?} must not be flagged: {stdout}"
+        );
+    }
+    // Extract: warn-only by default, refused under --policy agent
+    // with nothing written.
+    let bytes = build_zip(&[z(".bashrc", b"x"), z("a.txt", b"1")]);
+    let (code, stdout, _, dir, dest) = run_extract("autorun.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("AUTORUN_CONFIG"), "{stdout}");
+    assert!(dest.join("a.txt").exists(), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+    let (code, stdout, _, dir, dest) =
+        run_extract("autorun.zip", &bytes, &["--json", "--policy", "agent"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!dest.exists(), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn zip_symlink_escape_blocks() {
     // Target is read from the data region: an absolute target is
     // high and blocks at the default --fail-on high.
