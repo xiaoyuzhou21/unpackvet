@@ -794,6 +794,72 @@ fn canonical_path_collisions_and_conflicts() {
 }
 
 #[test]
+fn windows_name_collision_blocked() {
+    // Windows strips trailing dots/spaces from every component:
+    // a.txt + a.txt. (or a.txt␣, dir./x.txt + dir/x.txt) land on
+    // the same path and overwrite each other. A lone trailing dot
+    // is warn-only; the pair is a real collision (high), like
+    // CASE_COLLISION, and extract refuses it by default.
+    for names in [
+        ["a.txt", "a.txt."],
+        ["a.txt.", "a.txt"],
+        ["b.txt ", "b.txt"],
+        ["dir./x.txt", "dir/x.txt"],
+        ["A.txt.", "a.txt"],
+    ] {
+        let bytes = build_zip(&[z(names[0], b"1"), z(names[1], b"2")]);
+        let (code, stdout, _) = run_unpackvet("winstrip.zip", &bytes, &["--json"]);
+        assert_eq!(code, 1, "{names:?} must block: {stdout}");
+        assert!(
+            stdout.contains("\"code\":\"WINDOWS_NAME_COLLISION\""),
+            "{names:?}: {stdout}"
+        );
+        // Linux preset: informational only, does not block.
+        let (code, stdout, _) =
+            run_unpackvet("winstrip.zip", &bytes, &["--json", "--policy", "linux"]);
+        assert_eq!(code, 0, "{names:?} linux must pass: {stdout}");
+        assert!(
+            stdout.contains("\"code\":\"WINDOWS_NAME_COLLISION\""),
+            "{names:?}: {stdout}"
+        );
+    }
+    // No false positives: lone trailing dot, merging directories
+    // (a./ + a/), and a file under a stripped-name directory with
+    // no counterpart stay warn-only at most.
+    let bytes = build_zip(&[
+        z("a./", b""),
+        z("a/", b""),
+        z("a/x.txt", b"1"),
+        z("notes.", b"2"),
+    ]);
+    let (code, stdout, _) = run_unpackvet("winclean.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(!stdout.contains("WINDOWS_NAME_COLLISION"), "{stdout}");
+    // Pure case difference reports CASE_COLLISION only, no double.
+    let bytes = build_zip(&[z("Readme.txt", b"a"), z("README.txt", b"b")]);
+    let (_, stdout, _) = run_unpackvet("case.zip", &bytes, &["--json"]);
+    assert!(!stdout.contains("WINDOWS_NAME_COLLISION"), "{stdout}");
+    // Extract refuses by default and writes nothing; linux allows.
+    let bytes = build_zip(&[z("a.txt", b"1"), z("a.txt.", b"2")]);
+    let (code, stdout, _, dir, dest) = run_extract("winstrip.zip", &bytes, &[]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!dest.exists(), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+    let (code, stdout, _, dir, dest) = run_extract("winstrip.zip", &bytes, &["--policy", "linux"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(dest.join("a.txt").exists(), "{stdout}");
+    assert!(dest.join("a.txt.").exists(), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+    // Directory/file differing only by case (A/ + a): check already
+    // blocked it as CASE_COLLISION; extract must refuse too.
+    let bytes = build_zip(&[z("A/", b""), z("a", b"1")]);
+    let (code, stdout, _, dir, dest) = run_extract("dircase.zip", &bytes, &[]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!dest.exists(), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn duplicate_nested_encrypted_reserved_long() {
     let mut enc = z("secret.txt", b"x");
     enc.flags |= 0x0001; // 加密位

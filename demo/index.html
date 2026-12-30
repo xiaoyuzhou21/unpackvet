@@ -423,6 +423,9 @@ zh:{
     pathConflict:function(name){return ["路径结构冲突："+name,
       "文件与目录同路径，或条目位于文件之下，解压结果取决于条目顺序与工具。",
       "不要直接解压，让发送方去掉其中一条或改名。"];},
+    windowsCollision:function(a,b){return ["Windows 同路径冲突："+a+" 与 "+b,
+      "Windows 会剥掉每段结尾的点和空格（a.txt. 落到 a.txt），两个条目在 Windows 上是同一路径，会互相覆盖。",
+      "不要直接解压，让发送方去掉尾点/空格改名，或只在 Linux 上处理。"];},
     caseCollision:function(a,b){return ["大小写冲突："+a+" 与 "+b,
       "两个文件名只差大小写。在 macOS/Windows 的默认文件系统上它们会互相覆盖。",
       "解压前先改名区分，或在大小写敏感的目录里处理。"];},
@@ -518,6 +521,9 @@ en:{
     pathConflict:function(name){return ["Path conflict: "+name,
       "A directory and a file claim the same path, or an entry sits under a file; extraction depends on entry order and tool.",
       "Do not extract directly; ask the sender to drop one of them or rename."];},
+    windowsCollision:function(a,b){return ["Windows path collision: "+a+" vs "+b,
+      "Windows strips trailing dots and spaces from every component (a.txt. lands on a.txt), so the two entries are one path on Windows and overwrite each other.",
+      "Do not extract directly; ask the sender to rename without trailing dots/spaces, or handle it on Linux."];},
     caseCollision:function(a,b){return ["Case collision: "+a+" vs "+b,
       "The two names differ only by case. On the default macOS/Windows filesystems they overwrite each other.",
       "Rename to distinguish them before extracting, or handle them in a case-sensitive directory."];},
@@ -568,7 +574,7 @@ function analyze(entries){
     findings.push({level:level,title:parts[0],detail:parts[1],advice:parts[2]});
   }
   var totalComp=0,totalUncomp=0;
-  var seenExact={},seenLower={},seenKind={},filePaths={};
+  var seenExact={},seenLower={},seenKind={},seenWin={},filePaths={};
   function canon(n){return n.replace(/\\/g,"/").split("/").filter(function(x){return x!==""&&x!==".";}).join("/");}
   entries.forEach(function(e){if(!e.isDir&&!e.isSymlink)filePaths[canon(e.displayName)]=true;});
 
@@ -615,6 +621,12 @@ function analyze(entries){
     if(seenLower[lower]&&canon(seenLower[lower])!==cp)
       add("warn",f.caseCollision(seenLower[lower],name));
     if(!seenLower[lower]) seenLower[lower]=name;
+    var wkey=cp.split("/").map(function(seg){return seg.replace(/[. ]+$/,"").toLowerCase();}).join("/");
+    var prevWin=seenWin[wkey];
+    if(prevWin&&!(prevWin.isDir&&e.isDir)&&canon(prevWin.name).toLowerCase()!==lower
+       &&(wkey!==lower||wkey!==canon(prevWin.name).toLowerCase()))
+      add("high",f.windowsCollision(prevWin.name,name));
+    if(!prevWin) seenWin[wkey]={name:name,isDir:!!e.isDir};
 
     if(/(^|\/)__MACOSX\//.test(name)||/(^|\/)\.DS_Store$/.test(name))
       add("info",f.noise(name));

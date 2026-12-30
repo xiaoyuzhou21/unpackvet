@@ -659,6 +659,10 @@ fn validate_entries(
     let mut file_paths: HashSet<String> = HashSet::new();
     let mut folded_files: HashMap<String, String> = HashMap::new();
     let mut normalized_files: HashMap<String, String> = HashMap::new();
+    // Windows 剥除键 → (首个相对路径, 是否目录)：尾点/空格配对
+    // 与目录/文件大小写配对判定（check 的 WINDOWS_NAME_COLLISION
+    // 与 CASE_COLLISION 口径，extract 必须一致拒绝）。
+    let mut windows_stripped: HashMap<String, (String, bool)> = HashMap::new();
     let mut dir_paths: HashSet<String> = HashSet::new();
     for e in entries {
         let refuse = |refusals: &mut Vec<String>, zh: &str, en: &str| {
@@ -783,6 +787,54 @@ fn validate_entries(
             );
         }
         let rel = components.join("/");
+        // Windows 会剥掉每段结尾的点和空格：a.txt 与 a.txt. 在
+        // Windows 上是同一文件，后者会盖掉前者（--overwrite 时
+        // 静默覆盖，默认时中途失败），与大小写冲突同等拒绝；
+        // 目录/文件只差大小写（A/ 与 a）同理，纯文件大小写已在
+        // 下面拒绝不重复。两条都是目录只是合并，放行。
+        if opts.policy != Policy::Linux && (e.is_dir || e.is_regular) && !rel.is_empty() {
+            let wkey = crate::windows_stripped_key(&rel);
+            match windows_stripped.get(&wkey) {
+                Some((prev, prev_is_dir))
+                    if *prev != rel
+                        && !(*prev_is_dir && e.is_dir)
+                        && (wkey != rel.to_lowercase()
+                            || wkey != prev.to_lowercase()
+                            || *prev_is_dir
+                            || e.is_dir) =>
+                {
+                    let stripped = wkey != rel.to_lowercase() || wkey != prev.to_lowercase();
+                    refusals.push(if lang.is_zh() {
+                        if stripped {
+                            format!(
+                                "条目「{}」与「{prev}」在 Windows 上是同一路径（尾点/空格会被剥掉），会互相覆盖，拒绝解压（Linux 上可用 --policy linux）",
+                                e.name
+                            )
+                        } else {
+                            format!(
+                                "条目「{}」与「{prev}」只差大小写，在大小写不敏感文件系统上会互相冲突，拒绝解压（Linux 上可用 --policy linux）",
+                                e.name
+                            )
+                        }
+                    } else if stripped {
+                        format!(
+                            "entry \"{}\" is the same path as \"{prev}\" on Windows (trailing dots/spaces are stripped) and would overwrite it; refusing (on Linux, --policy linux allows it)",
+                            e.name
+                        )
+                    } else {
+                        format!(
+                            "entry \"{}\" differs only by case from \"{prev}\" and would collide on a case-insensitive filesystem; refusing (on Linux, --policy linux allows it)",
+                            e.name
+                        )
+                    });
+                }
+                _ => {
+                    windows_stripped
+                        .entry(wkey)
+                        .or_insert((rel.clone(), e.is_dir));
+                }
+            }
+        }
         if e.is_dir {
             if file_paths.contains(&rel) {
                 refuse(

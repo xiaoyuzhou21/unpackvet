@@ -263,6 +263,12 @@ impl Policy {
         if self == Policy::Linux && code == "NORMALIZATION_COLLISION" {
             return Severity::Info;
         }
+        // Windows trailing-dot/space collisions only bite where
+        // Win32 strips those characters (extract --policy linux
+        // likewise allows such pairs as distinct files).
+        if self == Policy::Linux && code == "WINDOWS_NAME_COLLISION" {
+            return Severity::Info;
+        }
         sev
     }
 }
@@ -3900,6 +3906,22 @@ fn canonical_entry_path(name: &str, backslash_separator: bool) -> String {
         .join("/")
 }
 
+/// The path Windows actually creates for a canonical entry path:
+/// Win32 strips trailing dots and spaces from every component, so
+/// `a.txt.` and `a.txt ` both land on `a.txt`, and `dir./x.txt`
+/// lands on `dir/x.txt`. Lowercased too, since the same lookup is
+/// case-insensitive. A component that strips to empty (`...`)
+/// stays as an empty segment so it cannot merge with a shorter
+/// path. Comparing this key against the plain lowercased path
+/// tells whether stripping changed anything.
+pub(crate) fn windows_stripped_key(canon: &str) -> String {
+    canon
+        .split('/')
+        .map(|seg| seg.trim_end_matches(['.', ' ']).to_lowercase())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn build_report(
     file: &str,
     format: &'static str,
@@ -3923,6 +3945,8 @@ fn build_report(
     let mut by_path: HashMap<String, (u64, u64, String)> = HashMap::new();
     let mut folded: HashMap<String, &str> = HashMap::new();
     let mut normalized: HashMap<String, &str> = HashMap::new();
+    // Windows 剥除键 → (首个条目名, 是否目录)：尾点/空格配对判定。
+    let mut windows_stripped: HashMap<String, (&str, bool)> = HashMap::new();
     // 非目录、非符号链接条目的规范化路径（结构冲突的祖先判定；
     // 符号链接祖先由 LINK_THROUGH 单独报告，不重复）。
     let mut file_paths: HashMap<String, &str> = HashMap::new();
@@ -4102,6 +4126,47 @@ fn build_report(
             }
             _ => {
                 normalized.entry(nkey).or_insert(e.name.as_str());
+            }
+        }
+        // Windows 尾点/空格剥除冲突：a.txt 与 a.txt.（或 a.txt␣、
+        // dir./x.txt 与 dir/x.txt）在 Windows 上落到同一路径互相
+        // 覆盖。单条尾点/空格只有 warn（WINDOWS_RESERVED），成对
+        // 出现就是真覆盖，与大小写冲突同级 high。要求剥除确实
+        // 改变了至少一侧，避免与纯大小写/反斜杠差异重复报；
+        // 两条都是目录只是合并，不报。
+        let wkey = windows_stripped_key(&canon);
+        match windows_stripped.get(&wkey) {
+            Some(&(prev, prev_is_dir))
+                if !(prev_is_dir && e.is_dir)
+                    && canonical_entry_path(prev, false).to_lowercase()
+                        != canonical_entry_path(&e.name, false).to_lowercase()
+                    && (wkey != canon.to_lowercase()
+                        || wkey != canonical_entry_path(prev, true).to_lowercase()) =>
+            {
+                findings.push(Finding::new(
+                    Severity::High,
+                    "WINDOWS_NAME_COLLISION",
+                    e.name.clone(),
+                    if lang.is_zh() {
+                        format!(
+                            "和包里的「{prev}」在 Windows 上是同一路径：Windows 会剥掉每段结尾的点和空格（a.txt. 落到 a.txt），解压会互相覆盖"
+                        )
+                    } else {
+                        format!(
+                            "is the same path as \"{prev}\" on Windows: Windows strips trailing dots and spaces from every component (a.txt. lands on a.txt), so they overwrite each other on extraction"
+                        )
+                    },
+                    pick(
+                        lang,
+                        "先别直接解压；让发送方去掉尾点/空格改名，或只在 Linux 上处理（--policy linux 把它降为提示）",
+                        "do not extract directly; ask the sender to rename without trailing dots/spaces, or handle it on Linux (--policy linux demotes this to info)",
+                    ),
+                ));
+            }
+            _ => {
+                windows_stripped
+                    .entry(wkey)
+                    .or_insert((e.name.as_str(), e.is_dir));
             }
         }
     }
@@ -6112,6 +6177,11 @@ const SARIF_RULES: &[(&str, &str, &str)] = &[
     (
         "NORMALIZATION_COLLISION",
         "Entries are the same name in different Unicode spellings (NFC/NFD)",
+        "error",
+    ),
+    (
+        "WINDOWS_NAME_COLLISION",
+        "Entries collide on Windows after trailing dot/space stripping",
         "error",
     ),
     (

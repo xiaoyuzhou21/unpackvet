@@ -10,6 +10,28 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.3] — 2026-12-30
+
+### Fixed
+
+- **New `WINDOWS_NAME_COLLISION` (high)**: Windows strips trailing
+  dots and spaces from every path component, so `a.txt` + `a.txt.`
+  (or `a.txt `, `dir./x.txt` + `dir/x.txt`, `A.txt.` + `a.txt`)
+  are one path on Windows and overwrite each other. The pair used
+  to draw only a `WINDOWS_RESERVED` warn for the trailing
+  character, and `extract` let it through — on Windows the second
+  copy silently overwrote the first under `--overwrite`, or
+  extraction failed halfway without it. `check` now blocks the
+  pair (SARIF rule registered, demo page mirrors it), `extract`
+  refuses it, and `--policy linux` demotes it to info / allows it
+  as distinct files, mirroring `CASE_COLLISION`. A lone trailing
+  dot/space stays warn-only; two directories that merge on
+  Windows (`a./` + `a/`) are not flagged.
+- **`extract` refuses a directory/file pair differing only by
+  case** (`A/` + `a`): `check` already blocked it as
+  `CASE_COLLISION` while `extract` let it through to collide on
+  case-insensitive filesystems. `--policy linux` still allows it.
+
 ## [0.5.2] — 2026-12-30
 
 ### Fixed
