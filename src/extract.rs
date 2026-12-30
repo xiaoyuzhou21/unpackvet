@@ -792,7 +792,13 @@ fn validate_entries(
         // 静默覆盖，默认时中途失败），与大小写冲突同等拒绝；
         // 目录/文件只差大小写（A/ 与 a）同理，纯文件大小写已在
         // 下面拒绝不重复。两条都是目录只是合并，放行。
-        if opts.policy != Policy::Linux && (e.is_dir || e.is_regular) && !rel.is_empty() {
+        // On a Windows host Win32 strips/folds regardless of
+        // --policy linux, so the allowance cannot be honoured
+        // there and the pair is still refused.
+        if (opts.policy != Policy::Linux || cfg!(windows))
+            && (e.is_dir || e.is_regular)
+            && !rel.is_empty()
+        {
             let wkey = crate::windows_stripped_key(&rel);
             match windows_stripped.get(&wkey) {
                 Some((prev, prev_is_dir))
@@ -875,7 +881,7 @@ fn validate_entries(
                     break;
                 }
             }
-            if opts.policy != Policy::Linux {
+            if opts.policy != Policy::Linux || cfg!(windows) {
                 let folded = rel.to_lowercase();
                 match folded_files.get(&folded) {
                     Some(prev) if *prev != rel => {

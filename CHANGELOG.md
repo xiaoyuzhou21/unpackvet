@@ -26,7 +26,11 @@ version bump and an explicit entry here.
   refuses it, and `--policy linux` demotes it to info / allows it
   as distinct files, mirroring `CASE_COLLISION`. A lone trailing
   dot/space stays warn-only; two directories that merge on
-  Windows (`a./` + `a/`) are not flagged.
+  Windows (`a./` + `a/`) are not flagged. On a Windows host
+  `extract` refuses the pair even under `--policy linux` (Win32
+  strips regardless of policy, so distinct files cannot be
+  honoured there); the same applies to the existing
+  case/normalization allowances.
 - **`extract` refuses a directory/file pair differing only by
   case** (`A/` + `a`): `check` already blocked it as
   `CASE_COLLISION` while `extract` let it through to collide on

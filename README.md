@@ -119,8 +119,9 @@ and overwrite each other; previously the pair only drew a warn
 for the trailing character and `extract` let it through, so on
 Windows the second copy silently overwrote the first under
 `--overwrite` or failed mid-extraction. `extract` now refuses
-such pairs except under `--policy linux`, which reports them
-as info; a lone trailing dot/space stays warn-only, merging
+such pairs except under `--policy linux` (info there; on a
+Windows host it still refuses, since Win32 strips regardless
+of policy); a lone trailing dot/space stays warn-only, merging
 directories are not flagged. `extract` also refuses a
 directory/file pair differing only by case, matching `check`.)
 v0.5.2 — **canonical-path collisions and file/directory conflicts**

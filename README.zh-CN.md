@@ -97,7 +97,8 @@ v0.5.3——**Windows 尾点/空格同路径碰撞阻断**（新增 high 级
 在 Windows 上是同一路径、互相覆盖；此前成对出现也只给尾字符
 一条 warn，`extract` 还放行，在 Windows 上带 `--overwrite` 会
 静默覆盖、不带会中途失败。现在 `extract` 拒绝这类配对
-（`--policy linux` 除外，降为提示）；单个尾点/空格仍只 warn，
+（`--policy linux` 除外，降为提示；Windows 主机上仍拒绝，
+Win32 不管策略照样剥）；单个尾点/空格仍只 warn，
 目录合并互不误报。`extract` 同时拒绝只差大小写的目录/文件
 配对，与 `check` 口径一致。）
 v0.5.2——**规范化路径碰撞与文件/目录结构冲突**（`./a.txt` 与
