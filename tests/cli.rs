@@ -845,10 +845,18 @@ fn windows_name_collision_blocked() {
     assert_eq!(code, 1, "{stdout}");
     assert!(!dest.exists(), "{stdout}");
     let _ = fs::remove_dir_all(&dir);
+    // --policy linux extracts them as distinct files — except on a
+    // Windows host, where Win32 strips the trailing dot regardless
+    // of policy, so extract keeps refusing there.
     let (code, stdout, _, dir, dest) = run_extract("winstrip.zip", &bytes, &["--policy", "linux"]);
-    assert_eq!(code, 0, "{stdout}");
-    assert!(dest.join("a.txt").exists(), "{stdout}");
-    assert!(dest.join("a.txt.").exists(), "{stdout}");
+    if cfg!(windows) {
+        assert_eq!(code, 1, "{stdout}");
+        assert!(!dest.exists(), "{stdout}");
+    } else {
+        assert_eq!(code, 0, "{stdout}");
+        assert!(dest.join("a.txt").exists(), "{stdout}");
+        assert!(dest.join("a.txt.").exists(), "{stdout}");
+    }
     let _ = fs::remove_dir_all(&dir);
     // Directory/file differing only by case (A/ + a): check already
     // blocked it as CASE_COLLISION; extract must refuse too.
