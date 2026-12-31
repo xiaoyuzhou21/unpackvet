@@ -10,6 +10,32 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.7] — 2026-12-31
+
+### Added
+
+- **New `AGENT_CONFIG_PLANT` (warn)**: AI agent tool config that
+  defines commands the tool will launch is flagged — `.mcp.json`
+  (anywhere; project-level MCP server definitions),
+  `.claude/settings.json` / `.claude/settings.local.json` (hooks
+  and permission allow rules), `.cursor/mcp.json`,
+  `.vscode/mcp.json`, `.codex/config.toml` (`mcp_servers`) and
+  `.gemini/settings.json` (`mcpServers`/hooks). Extracted into a
+  project or home directory, the tool loads it and commands from
+  the archive may run when the project is opened with the agent
+  (some tools ask for approval before starting an MCP server
+  first, so this is "may run", not silent auto-execution).
+  Matching is by normalised path components (case and Windows
+  trailing-dot forms count). A project/dotfiles backup
+  legitimately carries these, so this warns by default rather
+  than hard-refusing; the `strict`, `agent` and `release`
+  presets escalate it to high and block, in `extract` too
+  (nothing written). Plain instruction text (`CLAUDE.md`,
+  `AGENTS.md`, `.cursor/rules/*`) and generic
+  `settings.json`/`config.toml` outside those directories are
+  not flagged. SARIF rule registered; demo page mirrors the
+  check.
+
 ## [0.5.6] — 2026-12-31
 
 ### Added

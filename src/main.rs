@@ -222,6 +222,7 @@ impl Policy {
                 "VCS_METADATA",
                 "AUTORUN_CONFIG",
                 "CREDENTIAL_PLANT",
+                "AGENT_CONFIG_PLANT",
             ],
             Policy::Windows => &["WINDOWS_RESERVED", "LONG_PATH", "CASE_COLLISION"],
             Policy::Linux => &["SYMLINK", "HARDLINK"],
@@ -236,6 +237,7 @@ impl Policy {
                 "VCS_METADATA",
                 "AUTORUN_CONFIG",
                 "CREDENTIAL_PLANT",
+                "AGENT_CONFIG_PLANT",
             ],
             Policy::Release => &[
                 "DUPLICATE_ENTRY",
@@ -248,6 +250,7 @@ impl Policy {
                 "VCS_METADATA",
                 "AUTORUN_CONFIG",
                 "CREDENTIAL_PLANT",
+                "AGENT_CONFIG_PLANT",
             ],
             _ => &[],
         };
@@ -3928,6 +3931,59 @@ fn credential_plant_kind(name: &str) -> Option<(&'static str, &'static str)> {
     None
 }
 
+/// AI agent tool config that defines commands the tool will launch:
+/// `.mcp.json` (anywhere — project-level MCP server definitions,
+/// e.g. Claude Code), `.claude/settings(.local).json` (hooks and
+/// permission allow rules), `.cursor/mcp.json`, `.vscode/mcp.json`,
+/// `.codex/config.toml` (mcp_servers) and `.gemini/settings.json`
+/// (mcpServers/hooks). Extracted into a project or home directory,
+/// the tool loads it and may run commands the archive brought when
+/// the project is opened with the agent (some tools ask for approval
+/// before starting an MCP server first). Plain instruction text
+/// (`CLAUDE.md`, `AGENTS.md`, `.cursor/rules/*`) is deliberately not
+/// flagged: it runs no commands and is far too common. A project or
+/// dotfiles backup legitimately carries these, so the finding is
+/// warn by default (strict/agent/release escalate).
+fn agent_config_plant_kind(name: &str) -> Option<(&'static str, &'static str)> {
+    let comps: Vec<String> = name
+        .replace('\\', "/")
+        .split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .map(|c| c.trim_end_matches(['.', ' ']).to_ascii_lowercase())
+        .collect();
+    let base = comps.last()?.as_str();
+    let parent = comps.len().checked_sub(2).map(|i| comps[i].as_str());
+    if base == ".mcp.json" {
+        return Some((
+            "项目级 MCP 配置（.mcp.json，可定义工具会启动的 MCP server 命令）",
+            "project MCP config (.mcp.json; can define MCP server commands the tool will launch)",
+        ));
+    }
+    match (parent, base) {
+        (Some(".claude"), "settings.json" | "settings.local.json") => Some((
+            "Claude Code 设置（.claude/settings.json，可定义 hooks 与 permissions 放行规则）",
+            "Claude Code settings (.claude/settings.json; can define hooks and permission allow rules)",
+        )),
+        (Some(".cursor"), "mcp.json") => Some((
+            "Cursor MCP 配置（.cursor/mcp.json，可定义工具会启动的 MCP server 命令）",
+            "Cursor MCP config (.cursor/mcp.json; can define MCP server commands the tool will launch)",
+        )),
+        (Some(".vscode"), "mcp.json") => Some((
+            "VS Code MCP 配置（.vscode/mcp.json，可定义工具会启动的 MCP server 命令）",
+            "VS Code MCP config (.vscode/mcp.json; can define MCP server commands the tool will launch)",
+        )),
+        (Some(".codex"), "config.toml") => Some((
+            "Codex 配置（.codex/config.toml，可定义 mcp_servers 等工具会启动的命令）",
+            "Codex config (.codex/config.toml; can define mcp_servers and other commands the tool will launch)",
+        )),
+        (Some(".gemini"), "settings.json") => Some((
+            "Gemini CLI 设置（.gemini/settings.json，可定义 mcpServers 与 hooks）",
+            "Gemini CLI settings (.gemini/settings.json; can define mcpServers and hooks)",
+        )),
+        _ => None,
+    }
+}
+
 fn autorun_config_kind(name: &str) -> Option<(&'static str, &'static str)> {
     let comps: Vec<String> = name
         .replace('\\', "/")
@@ -4879,6 +4935,40 @@ fn build_report(
                         lang,
                         "不要解压进家目录；确需恢复自己的 .ssh 时先逐行核对公钥与命令，确认每一把钥匙都是你自己的",
                         "do not extract it into a home directory; for a deliberate restore of your own .ssh, check every key and command line first and confirm each key is yours",
+                    ),
+                ));
+            }
+        }
+
+        // AI Agent 工具配置植入（AGENT_CONFIG_PLANT）：.mcp.json、
+        // .claude/settings.json、.cursor/mcp.json、.vscode/mcp.json、
+        // .codex/config.toml、.gemini/settings.json 解压进项目/家
+        // 目录后会被对应工具加载，可定义工具会启动的 MCP server
+        // 命令、hooks 与放行规则——等于让包里带来的命令可能在用
+        // Agent 打开项目时运行（有些工具启动 MCP 前会先问批准，
+        // 故只说「可能」）。项目/dotfiles 备份带这些是正当用途，
+        // warn 不硬拒（strict/agent/release 升 high）。纯指令文本
+        // CLAUDE.md/AGENTS.md/.cursor/rules/* 不报：不执行命令且
+        // 太常见。
+        if !e.is_dir {
+            if let Some((kind_zh, kind_en)) = agent_config_plant_kind(name) {
+                findings.push(Finding::new(
+                    Severity::Warn,
+                    "AGENT_CONFIG_PLANT",
+                    name.clone(),
+                    if lang.is_zh() {
+                        format!(
+                            "含 AI Agent 工具配置植入文件：{kind_zh}。解压进项目/家目录后会被对应工具加载，其中可定义工具会启动的命令、hooks 或放行规则，包里带来的命令可能在你用 Agent 打开项目时运行（有些工具启动 MCP 前会先问你批准）"
+                        )
+                    } else {
+                        format!(
+                            "contains an AI agent tool config-planting file: {kind_en}. Extracted into a project or home directory the tool loads it; it can define commands the tool will launch, hooks, or allow rules, so commands from this archive may run when you open the project with the agent (some tools ask for approval before starting an MCP server)"
+                        )
+                    },
+                    pick(
+                        lang,
+                        "先打开看清里面定义的命令/hooks/放行规则，再决定是否解压进项目；来源不明时不要解压进项目或家目录",
+                        "read the commands/hooks/allow rules it defines first, then decide whether to extract it into a project; if the source is untrusted, do not extract it into a project or home directory",
                     ),
                 ));
             }
@@ -6501,6 +6591,11 @@ const SARIF_RULES: &[(&str, &str, &str)] = &[
     (
         "CREDENTIAL_PLANT",
         "SSH access-planting entry (.ssh/authorized_keys, config, rc, environment, known_hosts) can grant login or run commands",
+        "warning",
+    ),
+    (
+        "AGENT_CONFIG_PLANT",
+        "AI agent tool config entry (.mcp.json, .claude/settings.json, .cursor/mcp.json, .vscode/mcp.json, .codex/config.toml, .gemini/settings.json) can define commands the tool will launch, hooks, or allow rules",
         "warning",
     ),
     (
