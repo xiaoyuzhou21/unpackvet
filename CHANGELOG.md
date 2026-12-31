@@ -10,6 +10,24 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.9] — 2027-01-01
+
+### Added
+
+- **`AUTORUN_CONFIG` now covers Python startup hooks**:
+  `sitecustomize.py` / `usercustomize.py` (Python imports them
+  automatically at every interpreter startup when they land on
+  `sys.path` or in the user site directory) and `*.pth` files
+  directly inside `site-packages`/`dist-packages` (the `site`
+  module executes their `import` lines at startup). Matching is
+  by normalised path components (case and Windows trailing-dot
+  forms count). A `.pth` anywhere else is inert and not
+  flagged, nor are lookalike names (`my_sitecustomize.py`,
+  `sitecustomize.txt`). Same contract as the rest of
+  `AUTORUN_CONFIG`: warn by default (a venv/home backup is
+  legitimate), `strict`/`agent`/`release` escalate to high and
+  block, in `extract` too. Demo page mirrors the check.
+
 ## [0.5.8] — 2026-12-31
 
 ### Added

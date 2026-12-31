@@ -1021,7 +1021,9 @@ fn autorun_config_warns_and_escalates() {
     // Files that execute by themselves once in place: VS Code
     // folderOpen tasks, devcontainer lifecycle commands, desktop/
     // launchd/systemd/Windows autostart, cron, shell startup,
-    // direnv, PowerShell profiles. Warn by default (dotfiles
+    // direnv, PowerShell profiles, Python startup hooks
+    // (sitecustomize/usercustomize, site-packages .pth import lines).
+    // Warn by default (dotfiles
     // backups are legitimate), high under strict/agent/release.
     let flagged = [
         ".vscode/tasks.json",
@@ -1041,6 +1043,10 @@ fn autorun_config_warns_and_escalates() {
         ".config/fish/config.fish",
         ".config/fish/conf.d/evil.fish",
         "Documents/PowerShell/Microsoft.PowerShell_profile.ps1",
+        "sitecustomize.py",
+        "venv/lib/python3.12/site-packages/usercustomize.py",
+        "Site-Packages/Evil.PTH",
+        "usr/lib/python3/dist-packages/evil.pth",
     ];
     for name in flagged {
         let bytes = build_zip(&[z(name, b"x")]);
@@ -1081,6 +1087,10 @@ fn autorun_config_warns_and_escalates() {
         ".config/autostart/readme.txt",
         "Library/LaunchAgents/readme.txt",
         "profile.ps1",
+        "docs/evil.pth",
+        "site-packages/sub/evil.pth",
+        "docs/sitecustomize.txt",
+        "my_sitecustomize.py",
         "src/main.rs",
     ];
     for name in clean {

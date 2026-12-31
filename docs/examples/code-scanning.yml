@@ -20,7 +20,7 @@ jobs:
 
       - name: Vet archive with unpackvet
         id: unpackvet
-        uses: xiaoyuzhou21/unpackvet@v0.5.8
+        uses: xiaoyuzhou21/unpackvet@v0.5.9
         with:
           path: dist/release.tar.gz
           policy: strict-ci

@@ -37,7 +37,7 @@ CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入�
 
 把 ZIP / TAR / tar.gz / tar.bz2 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码文件名乱码。App 只读、永不解压落盘、不改原文件（受控解压仅 CLI：`unpackvet extract --policy strict`）。
 
-**[⬇️ 下载桌面 App（v0.5.8，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.8)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
+**[⬇️ 下载桌面 App（v0.5.9，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.9)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
 
 ## 安装（一键 / 让 AI 装 / 手动）
 
@@ -91,6 +91,15 @@ unpackvet 覆盖压缩包工作流的两个切片：**解压前检查**（`check
 
 ## 状态
 
+v0.5.9——**Python 启动钩子并入 `AUTORUN_CONFIG`**（warn 级自动
+执行检查新增：`sitecustomize.py`/`usercustomize.py`——落在
+`sys.path` 或用户 site 目录时，Python 每次启动自动导入执行；
+以及直接位于 `site-packages`/`dist-packages` 里的 `*.pth`
+文件，其中 `import` 开头的行会在解释器启动时被 `site` 模块
+执行。别处的 `.pth` 不生效、不报，`my_sitecustomize.py` 这类
+近似名也不报。口径与 `AUTORUN_CONFIG` 其余项一致：默认警告
+（venv/家目录备份是正当用途），`strict`/`agent`/`release`
+策略升为 high 阻断，`extract` 同口径。演示页同步。）
 v0.5.8——**开发者工具配置植入警告**（新增 warn 级
 `TOOL_CONFIG_PLANT`：`.gitconfig`/`.config/git/config`、
 `.aws/config`（`credential_process`）、`.docker/config.json`
@@ -316,7 +325,7 @@ unpackvet extract release.tar.gz --to ./out --policy strict --json
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.5.8
+- uses: xiaoyuzhou21/unpackvet@v0.5.9
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -371,7 +380,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.5.8",
+  "version": "0.5.9",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -478,7 +487,7 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
 | `NORMALIZATION_COLLISION`  | high   | 两个条目是同一名字的不同 Unicode 写法（NFC 与 NFD，如 `café.txt` 的 U+00E9 与 e+U+0301），在规范化不敏感的文件系统（macOS APFS/HFS+）上会冲突；`extract` 拒绝解压（`--policy linux` 除外）。正规分解表为 Unicode 15.0，兼容形式（ﬁ 等）不折叠。 |
 | `WINDOWS_NAME_COLLISION`   | high   | 两个条目在 Windows 上剥掉每段结尾的点/空格后是同一路径（`a.txt` 与 `a.txt.`、`dir./x.txt` 与 `dir/x.txt`），解压会互相覆盖；`extract` 拒绝解压（`--policy linux` 除外）。单个尾点/空格只报 `WINDOWS_RESERVED` warn。 |
 | `VCS_METADATA`             | warn   | 条目路径含版本控制元数据段（`.git`/`.hg`/`.svn`，含 `.GIT/`、`.git./` 变体）：解压进已有仓库可能埋入可执行 hooks 或改写仓库配置（如 `.git/config` 的 `core.fsmonitor`），之后跑 git/hg 命令可能执行包里代码。默认警告（整仓备份恢复是正当用途），`strict`/`agent`/`release` 策略升 high 阻断；`.gitignore`/`.gitmodules`/`.github/` 不报。 |
-| `AUTORUN_CONFIG`          | warn   | 条目是自动执行配置，解压到对应位置后无需手动运行就自己执行：`.vscode/tasks.json`（打开文件夹自动跑的任务）、`.devcontainer/` 生命周期命令、`.config/autostart/*.desktop`、`LaunchAgents`/`LaunchDaemons` plist、`systemd/user/` 单元、Windows 启动文件夹、`cron.d` 类定时任务、shell 启动文件（`.bashrc`/`.zshrc` 等）、fish 启动配置、`.envrc`、PowerShell `*_profile.ps1`。默认警告（dotfiles/家目录备份是正当用途），`strict`/`agent`/`release` 策略升 high 阻断；`.vscode/settings.json`/`launch.json`、`.github/workflows/*`、`Makefile`/`package.json` 不报。 |
+| `AUTORUN_CONFIG`          | warn   | 条目是自动执行配置，解压到对应位置后无需手动运行就自己执行：`.vscode/tasks.json`（打开文件夹自动跑的任务）、`.devcontainer/` 生命周期命令、`.config/autostart/*.desktop`、`LaunchAgents`/`LaunchDaemons` plist、`systemd/user/` 单元、Windows 启动文件夹、`cron.d` 类定时任务、shell 启动文件（`.bashrc`/`.zshrc` 等）、fish 启动配置、`.envrc`、PowerShell `*_profile.ps1`、Python 启动钩子（`sitecustomize.py`/`usercustomize.py`，以及 `site-packages`/`dist-packages` 里的 `*.pth`——其中 `import` 开头的行会在解释器启动时执行；别处的 `.pth` 不生效、不报）。默认警告（dotfiles/家目录备份是正当用途），`strict`/`agent`/`release` 策略升 high 阻断；`.vscode/settings.json`/`launch.json`、`.github/workflows/*`、`Makefile`/`package.json` 不报。 |
 | `CREDENTIAL_PLANT`        | warn   | 条目是 SSH 访问植入文件：`authorized_keys`/`authorized_keys2`（落进 `~/.ssh` 就允许持有对应私钥的人登录）、`.ssh/config`（`ProxyCommand` 每次 ssh 时执行命令）、`.ssh/rc`（SSH 登录时执行）、`.ssh/environment`、`.ssh/known_hosts`（可让本机信任冒充的服务器）。默认警告（家目录备份是正当用途），`strict`/`agent`/`release` 策略升 high 阻断；私钥/公钥文件本身（`id_ed25519`、`id_rsa.pub`）不报。 |
 | `AGENT_CONFIG_PLANT`      | warn   | 条目是 AI Agent 工具配置，可定义工具会启动的命令：`.mcp.json`（项目级 MCP server 定义）、`.claude/settings.json`/`settings.local.json`（hooks + permissions 放行规则）、`.cursor/mcp.json`、`.vscode/mcp.json`、`.codex/config.toml`（`mcp_servers`）、`.gemini/settings.json`（`mcpServers`/hooks）。解压进项目/家目录后，包里带来的命令可能在你用 Agent 打开项目时运行（有些工具启动 MCP 前会先问你批准）。默认警告（项目/dotfiles 备份是正当用途），`strict`/`agent`/`release` 策略升 high 阻断；纯指令文本（`CLAUDE.md`/`AGENTS.md`/`.cursor/rules/*`）不报。 |
 | `TOOL_CONFIG_PLANT`       | warn   | 条目是开发者工具配置，可定义工具之后会执行的命令或改道依赖/凭据来源：`.gitconfig`/`.config/git/config`（`core.fsmonitor`/`core.pager`/`core.sshCommand`/`credential.helper`/`!` 别名）、`.aws/config`（`credential_process`）、`.docker/config.json`（`credsStore`/`credHelpers`）、`.kube/config`（exec 凭据插件）、`.cargo/config.toml`（`build.rustc-wrapper`/credential-provider/来源替换）、`.yarnrc.yml`/`.yarnrc`（`yarnPath`）、`.npmrc`（`script-shell`/registry 改道）、`.gradle/init.gradle(.kts)`（每次跑 Gradle 都执行）、`.terraformrc`（`credentials_helper`）、`.gnupg/gpg-agent.conf`（`pinentry-program`）。解压进家目录/项目后，下一次跑对应工具可能执行包里带来的命令。默认警告（dotfiles/项目备份是正当用途），`strict`/`agent`/`release` 策略升 high 阻断；纯凭据存储（`.aws/credentials`/`.git-credentials`/`.netrc`）不报。 |

@@ -4167,6 +4167,18 @@ fn autorun_config_kind(name: &str) -> Option<(&'static str, &'static str)> {
             "PowerShell profile (*_profile.ps1; runs in every new PowerShell session)",
         ));
     }
+    if matches!(base, "sitecustomize.py" | "usercustomize.py") {
+        return Some((
+            "Python 启动钩子（sitecustomize.py/usercustomize.py，落在 sys.path 或用户 site 目录时，Python 每次启动都会自动导入执行）",
+            "Python startup hook (sitecustomize.py/usercustomize.py; when it lands on sys.path or in the user site directory, Python imports and runs it at every interpreter startup)",
+        ));
+    }
+    if base.ends_with(".pth") && matches!(parent, Some("site-packages" | "dist-packages")) {
+        return Some((
+            "Python .pth 启动文件（site-packages/*.pth，其中以 import 开头的行会在 Python 每次启动时被 site 模块执行）",
+            "Python .pth startup file (site-packages/*.pth; lines starting with import are executed by the site module at every interpreter startup)",
+        ));
+    }
     None
 }
 
