@@ -10,6 +10,27 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.6] — 2026-12-31
+
+### Added
+
+- **New `CREDENTIAL_PLANT` (warn)**: SSH files that grant access
+  or run commands once extracted into a home directory are
+  flagged — `authorized_keys`/`authorized_keys2` (anywhere; in
+  `~/.ssh` it lets the matching private-key holder log in),
+  `.ssh/config` (`ProxyCommand` runs on every ssh; hosts can be
+  redirected), `.ssh/rc` (runs on SSH login), `.ssh/environment`
+  and `.ssh/known_hosts` (can pin trust in an impersonating
+  server). Matching is by normalised path components (case and
+  Windows trailing-dot forms count). A home-directory backup
+  legitimately carries `.ssh`, so this warns by default rather
+  than hard-refusing; the `strict`, `agent` and `release`
+  presets escalate it to high and block, in `extract` too
+  (nothing written). Private/public key files themselves
+  (`id_ed25519`, `id_rsa.pub`) and generic `config`/`rc` names
+  outside `.ssh` are not flagged. SARIF rule registered; demo
+  page mirrors the check.
+
 ## [0.5.5] — 2026-12-31
 
 ### Added

@@ -61,6 +61,7 @@ unpackvet check suspicious.tar.gz --fail-on warn   # 更严门禁 / stricter gat
 | `WINDOWS_NAME_COLLISION` | high | 两条目剥掉每段尾点/空格后在 Windows 上同路径（a.txt 与 a.txt.），互相覆盖；extract 拒绝（linux 策略除外）/ same Windows path after trailing dot/space stripping |
 | `VCS_METADATA` | warn | 条目路径含版本控制元数据段（.git/.hg/.svn，含 .GIT/ 与 .git./ 变体），解压进已有仓库可埋 hooks/改仓库配置；默认警告，strict/agent/release 升 high 阻断 / version-control metadata component; warn by default, high under strict/agent/release |
 | `AUTORUN_CONFIG` | warn | 条目是自动执行配置（.vscode/tasks.json、.devcontainer/、autostart/LaunchAgents/systemd user/Windows 启动文件夹/cron、shell 启动文件、.envrc、PowerShell profile），落到对应位置后无需手动运行就自己执行；默认警告，strict/agent/release 升 high 阻断 / auto-run configuration entry; warn by default, high under strict/agent/release |
+| `CREDENTIAL_PLANT` | warn | 条目是 SSH 访问植入文件（authorized_keys、.ssh/config 的 ProxyCommand、.ssh/rc、.ssh/environment、.ssh/known_hosts），解压进家目录可给别人开 SSH 登录门或执行命令；默认警告，strict/agent/release 升 high 阻断 / SSH access-planting entry; warn by default, high under strict/agent/release |
 | `BIDI_SPOOF` | high | 文件名含双向文本控制符（U+202A–U+202E、U+2066–U+2069），可视觉调换扩展名；U+200E/U+200F 不报 / bidi control chars in name |
 | `CONTROL_CHARS` | high | 文件名含控制字符（如 ESC），终端列出可注入转义序列 / control chars in name |
 | `INVISIBLE_CHARS` | high | 文件名含不可见格式字符（U+200B/U+FEFF/U+00AD/U+2060–U+2064/U+206A–U+206F/U+180E/标签字符），显示名≠真名；U+200C/U+200D 连接与方向标记不报；extract 硬拒绝 / invisible format chars in name; ZWNJ/ZWJ and direction marks not flagged |

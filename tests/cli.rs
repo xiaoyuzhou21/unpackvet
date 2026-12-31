@@ -1108,6 +1108,80 @@ fn autorun_config_warns_and_escalates() {
 }
 
 #[test]
+fn credential_plant_warns_and_escalates() {
+    // SSH files that grant login or run commands once in a home
+    // directory. Warn by default (home backups are legitimate),
+    // high under strict/agent/release.
+    let flagged = [
+        ".ssh/authorized_keys",
+        "home/user/.SSH/Authorized_Keys",
+        "authorized_keys",
+        "authorized_keys2",
+        ".ssh/config",
+        ".ssh/rc",
+        ".ssh/environment",
+        ".ssh/known_hosts",
+    ];
+    for name in flagged {
+        let bytes = build_zip(&[z(name, b"x")]);
+        let (code, stdout, _) = run_unpackvet("ssh.zip", &bytes, &["--json"]);
+        assert_eq!(code, 0, "{name:?} is warn-only by default: {stdout}");
+        assert_eq!(
+            stdout.matches("\"code\":\"CREDENTIAL_PLANT\"").count(),
+            1,
+            "{name:?} must be flagged exactly once: {stdout}"
+        );
+        assert!(
+            stdout.contains("\"severity\":\"warn\""),
+            "{name:?}: {stdout}"
+        );
+    }
+    let bytes = build_zip(&[z(".ssh/authorized_keys", b"x")]);
+    for policy in ["agent", "release", "strict"] {
+        let (code, stdout, _) = run_unpackvet("ssh.zip", &bytes, &["--json", "--policy", policy]);
+        assert_eq!(code, 1, "{policy} must block CREDENTIAL_PLANT: {stdout}");
+        assert!(
+            stdout.contains("\"severity\":\"high\""),
+            "{policy}: {stdout}"
+        );
+    }
+    // Not access-planting: private/public key files themselves,
+    // generic config/rc names outside .ssh, lookalikes.
+    let clean = [
+        ".ssh/id_ed25519",
+        ".ssh/id_rsa.pub",
+        "config",
+        "rc",
+        "environment",
+        "known_hosts.txt",
+        "docs/authorized_keys.md",
+        "src/main.rs",
+    ];
+    for name in clean {
+        let bytes = build_zip(&[z(name, b"x")]);
+        let (code, stdout, _) = run_unpackvet("ssh.zip", &bytes, &["--json"]);
+        assert_eq!(code, 0, "{name:?}: {stdout}");
+        assert!(
+            !stdout.contains("CREDENTIAL_PLANT"),
+            "{name:?} must not be flagged: {stdout}"
+        );
+    }
+    // Extract: warn-only by default, refused under --policy agent
+    // with nothing written.
+    let bytes = build_zip(&[z(".ssh/authorized_keys", b"x"), z("a.txt", b"1")]);
+    let (code, stdout, _, dir, dest) = run_extract("ssh.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("CREDENTIAL_PLANT"), "{stdout}");
+    assert!(dest.join("a.txt").exists(), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+    let (code, stdout, _, dir, dest) =
+        run_extract("ssh.zip", &bytes, &["--json", "--policy", "agent"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!dest.exists(), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn zip_symlink_escape_blocks() {
     // Target is read from the data region: an absolute target is
     // high and blocks at the default --fail-on high.

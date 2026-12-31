@@ -221,6 +221,7 @@ impl Policy {
                 "UNSUPPORTED_ENTRY",
                 "VCS_METADATA",
                 "AUTORUN_CONFIG",
+                "CREDENTIAL_PLANT",
             ],
             Policy::Windows => &["WINDOWS_RESERVED", "LONG_PATH", "CASE_COLLISION"],
             Policy::Linux => &["SYMLINK", "HARDLINK"],
@@ -234,6 +235,7 @@ impl Policy {
                 "ENCRYPTED",
                 "VCS_METADATA",
                 "AUTORUN_CONFIG",
+                "CREDENTIAL_PLANT",
             ],
             Policy::Release => &[
                 "DUPLICATE_ENTRY",
@@ -245,6 +247,7 @@ impl Policy {
                 "BZIP2_INNER_UNKNOWN",
                 "VCS_METADATA",
                 "AUTORUN_CONFIG",
+                "CREDENTIAL_PLANT",
             ],
             _ => &[],
         };
@@ -3878,6 +3881,53 @@ pub(crate) fn is_invisible_char(c: char) -> bool {
 /// those are flagged. A dotfiles/home backup legitimately carries
 /// these, so the finding is warn by default (strict/agent/release
 /// escalate), never a hard refusal.
+/// SSH files that grant access or run commands once they land in a
+/// home directory: `authorized_keys` (anywhere — the name alone is
+/// specific enough, and extracting straight into `~/.ssh` is the
+/// attack), plus `.ssh/config` (ProxyCommand), `.ssh/rc` (runs on
+/// login), `.ssh/environment` and `.ssh/known_hosts` (pins trust in
+/// a possibly impersonated server). Private keys are deliberately
+/// not flagged: carrying one is a content-sensitivity question, and
+/// extracting it grants nobody access.
+fn credential_plant_kind(name: &str) -> Option<(&'static str, &'static str)> {
+    let comps: Vec<String> = name
+        .replace('\\', "/")
+        .split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .map(|c| c.trim_end_matches(['.', ' ']).to_ascii_lowercase())
+        .collect();
+    let base = comps.last()?.as_str();
+    let parent = comps.len().checked_sub(2).map(|i| comps[i].as_str());
+    if matches!(base, "authorized_keys" | "authorized_keys2") {
+        return Some((
+            "SSH 授权公钥（authorized_keys，落进 ~/.ssh 就允许持有对应私钥的人登录这台机器）",
+            "SSH authorized keys (authorized_keys; in ~/.ssh it lets whoever holds the matching private key log in to this machine)",
+        ));
+    }
+    if parent == Some(".ssh") {
+        return match base {
+            "config" => Some((
+                "SSH 客户端配置（.ssh/config，可用 ProxyCommand 在每次 ssh 时执行命令，也可把连接改道到冒充服务器）",
+                "SSH client config (.ssh/config; ProxyCommand can run a command on every ssh, and hosts can be redirected to an impersonating server)",
+            )),
+            "rc" => Some((
+                "SSH 登录脚本（.ssh/rc，SSH 登录这台机器时自动执行）",
+                "SSH login script (.ssh/rc; runs automatically on SSH login to this machine)",
+            )),
+            "environment" => Some((
+                "SSH 环境文件（.ssh/environment，SSH 登录时注入环境变量，可劫持后续命令的查找路径）",
+                "SSH environment file (.ssh/environment; injected on SSH login, can hijack later command lookup)",
+            )),
+            "known_hosts" | "known_hosts2" => Some((
+                "SSH 主机信任表（.ssh/known_hosts，可让本机信任冒充的服务器而不报警）",
+                "SSH host trust table (.ssh/known_hosts; can make this machine trust an impersonating server without warning)",
+            )),
+            _ => None,
+        };
+    }
+    None
+}
+
 fn autorun_config_kind(name: &str) -> Option<(&'static str, &'static str)> {
     let comps: Vec<String> = name
         .replace('\\', "/")
@@ -4798,6 +4848,37 @@ fn build_report(
                         lang,
                         "先打开看清里面要执行的命令再决定是否解压到对应位置；来源不明时不要解压进家目录/项目根目录",
                         "read the commands inside before extracting it into place; if the source is untrusted, do not extract it into a home directory or project root",
+                    ),
+                ));
+            }
+        }
+
+        // SSH 访问植入（CREDENTIAL_PLANT）：.ssh/authorized_keys
+        // 落进家目录即给包里那把钥匙开登录门，.ssh/config 的
+        // ProxyCommand、.ssh/rc、.ssh/environment 能在 ssh/登录时
+        // 执行命令，known_hosts 可让本机信任冒充的服务器。家目录
+        // 备份带 .ssh 是正当用途，故 warn 不硬拒（strict/agent/
+        // release 升 high）。私钥文件本身（id_rsa 等）不报：那是
+        // 内容敏感问题，解压动作本身不给任何人开门。
+        if !e.is_dir {
+            if let Some((kind_zh, kind_en)) = credential_plant_kind(name) {
+                findings.push(Finding::new(
+                    Severity::Warn,
+                    "CREDENTIAL_PLANT",
+                    name.clone(),
+                    if lang.is_zh() {
+                        format!(
+                            "含 SSH 访问植入文件：{kind_zh}。解压进家目录后可能给别人开 SSH 登录门，或在 ssh/登录时执行包里带来的命令"
+                        )
+                    } else {
+                        format!(
+                            "contains an SSH access-planting file: {kind_en}. Extracted into a home directory it may grant someone SSH login, or run commands from this archive on ssh/login"
+                        )
+                    },
+                    pick(
+                        lang,
+                        "不要解压进家目录；确需恢复自己的 .ssh 时先逐行核对公钥与命令，确认每一把钥匙都是你自己的",
+                        "do not extract it into a home directory; for a deliberate restore of your own .ssh, check every key and command line first and confirm each key is yours",
                     ),
                 ));
             }
@@ -6415,6 +6496,11 @@ const SARIF_RULES: &[(&str, &str, &str)] = &[
     (
         "AUTORUN_CONFIG",
         "Auto-run configuration entry (VS Code tasks, devcontainer, autostart, shell startup) executes without manual launch",
+        "warning",
+    ),
+    (
+        "CREDENTIAL_PLANT",
+        "SSH access-planting entry (.ssh/authorized_keys, config, rc, environment, known_hosts) can grant login or run commands",
         "warning",
     ),
     (

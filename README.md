@@ -46,7 +46,7 @@ strict` be the extraction step.
 
 Drag a ZIP/TAR/gzip/bzip2 archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, legacy-encoding filename mojibake. The app never extracts and never modifies the file (controlled extraction is CLI-only: `unpackvet extract --policy strict`).
 
-**[⬇️ Download the desktop app (v0.5.5, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.5)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
+**[⬇️ Download the desktop app (v0.5.6, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.6)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
 
 ## Install (one line / let your AI do it / manual)
 
@@ -111,6 +111,16 @@ unpackvet covers two slices of the archive workflow: the
 
 ## Status
 
+v0.5.6 — **SSH access-planting warning** (new warn-level
+`CREDENTIAL_PLANT`: `authorized_keys`, `.ssh/config`
+(`ProxyCommand`), `.ssh/rc`, `.ssh/environment` and
+`.ssh/known_hosts` grant SSH login or run commands once
+extracted into a home directory. A home backup legitimately
+carries `.ssh`, so this warns by default instead of
+hard-refusing, and the `strict`/`agent`/`release` presets
+escalate it to high and block, in `extract` too. Key files
+themselves (`id_ed25519`, `id_rsa.pub`) are not flagged. SARIF
+rule registered; demo page mirrors it.)
 v0.5.5 — **auto-run configuration warning** (new warn-level
 `AUTORUN_CONFIG`: entries that execute by themselves once
 extracted into place — `.vscode/tasks.json` (a task can be set
@@ -347,7 +357,7 @@ can waive**:
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.5.5
+- uses: xiaoyuzhou21/unpackvet@v0.5.6
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -409,7 +419,7 @@ unpackvet check examples/evil.zip --json --lang en
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -529,6 +539,7 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 | `WINDOWS_NAME_COLLISION`   | high     | Two entries are the same path on Windows once trailing dots/spaces are stripped from every component (`a.txt` vs `a.txt.`, `dir./x.txt` vs `dir/x.txt`) — they overwrite each other on Windows; `extract` refuses them (except `--policy linux`). A lone trailing dot/space is `WINDOWS_RESERVED` warn-only. |
 | `VCS_METADATA`             | warn     | An entry path contains a version-control metadata component (`.git`/`.hg`/`.svn`, including `.GIT/` and `.git./` variants): extracting into an existing repository can plant executable hooks or rewrite repo config (e.g. `core.fsmonitor` in `.git/config`), so later git/hg commands may run code from the archive. Warn by default (a deliberate full-repo restore is legitimate); `strict`/`agent`/`release` escalate to high and block. `.gitignore`/`.gitmodules`/`.github/` are not flagged. |
 | `AUTORUN_CONFIG`          | warn     | An entry is auto-run configuration that executes by itself once extracted into place: `.vscode/tasks.json` (folder-open tasks), `.devcontainer/` lifecycle commands, `.config/autostart/*.desktop`, `LaunchAgents`/`LaunchDaemons` plists, `systemd/user/` units, the Windows Startup folder, `cron.d`-style jobs, shell startup files (`.bashrc`/`.zshrc`/…), fish startup config, `.envrc`, PowerShell `*_profile.ps1`. Warn by default (a dotfiles/home backup is legitimate); `strict`/`agent`/`release` escalate to high and block. `.vscode/settings.json`/`launch.json`, `.github/workflows/*`, `Makefile`/`package.json` are not flagged. |
+| `CREDENTIAL_PLANT`        | warn     | An entry is an SSH access-planting file: `authorized_keys`/`authorized_keys2` (in `~/.ssh` it lets the matching private-key holder log in), `.ssh/config` (`ProxyCommand` runs on every ssh), `.ssh/rc` (runs on SSH login), `.ssh/environment`, `.ssh/known_hosts` (can pin trust in an impersonating server). Warn by default (a home backup is legitimate); `strict`/`agent`/`release` escalate to high and block. Key files themselves (`id_ed25519`, `id_rsa.pub`) are not flagged. |
 | `UNSUPPORTED_FORMAT`       | high, exit `2` | xz/zstd-compressed TAR, RAR, 7z etc. — explicitly reported, never pretended checked. |
 | `GZIP_INNER_UNKNOWN` / `BZIP2_INNER_UNKNOWN` | warn | Single-file gzip/bzip2 with unknown inner type: the whole stream was verified and its size measured, but only the outer layer was checked; inner contents were not checked. |
 | `MALWARE_DETECTED` | critical (`--content-scan`) | External ClamAV flags the entry contents as malware (signature in message). |
