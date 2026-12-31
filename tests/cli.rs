@@ -1022,7 +1022,9 @@ fn autorun_config_warns_and_escalates() {
     // folderOpen tasks, devcontainer lifecycle commands, desktop/
     // launchd/systemd/Windows autostart, cron, shell startup,
     // direnv, PowerShell profiles, Python startup hooks
-    // (sitecustomize/usercustomize, site-packages .pth import lines).
+    // (sitecustomize/usercustomize, site-packages .pth import lines),
+    // editor startup config (.vimrc, nvim init, emacs init, plugin
+    // scripts under .vim/plugin and nvim/plugin).
     // Warn by default (dotfiles
     // backups are legitimate), high under strict/agent/release.
     let flagged = [
@@ -1047,6 +1049,17 @@ fn autorun_config_warns_and_escalates() {
         "venv/lib/python3.12/site-packages/usercustomize.py",
         "Site-Packages/Evil.PTH",
         "usr/lib/python3/dist-packages/evil.pth",
+        ".vimrc",
+        "home/user/_vimrc",
+        ".config/nvim/init.lua",
+        "dotfiles/nvim/init.vim",
+        ".emacs",
+        ".emacs.d/init.el",
+        ".config/emacs/init.el",
+        ".atom/init.js",
+        ".vim/plugin/evil.vim",
+        ".config/nvim/plugin/evil.lua",
+        "home/user/.VIMRC.",
     ];
     for name in flagged {
         let bytes = build_zip(&[z(name, b"x")]);
@@ -1091,6 +1104,13 @@ fn autorun_config_warns_and_escalates() {
         "site-packages/sub/evil.pth",
         "docs/sitecustomize.txt",
         "my_sitecustomize.py",
+        "vimrc",
+        "docs/.vimrc.txt",
+        "plugin/evil.vim",
+        ".config/nvim/lua/options.lua",
+        "init.lua",
+        ".emacs.d/elpa/pkg/pkg.el",
+        ".vim/colors/evil.vim",
         "src/main.rs",
     ];
     for name in clean {

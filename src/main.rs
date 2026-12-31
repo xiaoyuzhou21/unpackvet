@@ -4179,6 +4179,28 @@ fn autorun_config_kind(name: &str) -> Option<(&'static str, &'static str)> {
             "Python .pth startup file (site-packages/*.pth; lines starting with import are executed by the site module at every interpreter startup)",
         ));
     }
+    // 编辑器启动配置：Vim/Neovim/Emacs/Atom 的启动文件与插件
+    // 目录是脚本（Vimscript/Lua/Elisp/JS），打开编辑器就执行，
+    // 可调用任意 shell 命令。只认落到家目录/配置目录后会被
+    // 自动加载的位置：裸 vimrc、插件仓库根目录的 plugin/*.vim、
+    // .config/nvim/lua/*（要 init 主动 require）、编辑器
+    // settings.json 等纯设置不报。
+    if matches!(
+        base,
+        ".vimrc" | "_vimrc" | ".gvimrc" | "_gvimrc" | ".emacs" | ".spacemacs"
+    ) || (parent == Some("nvim") && matches!(base, "init.lua" | "init.vim"))
+        || (matches!(parent, Some(".emacs.d" | ".doom.d"))
+            && matches!(base, "init.el" | "config.el"))
+        || (has_seq(&[".config", "emacs"]) && parent == Some("emacs") && base == "init.el")
+        || (parent == Some(".atom") && matches!(base, "init.js" | "init.coffee"))
+        || (has_seq(&[".vim", "plugin"]) && base.ends_with(".vim"))
+        || (has_seq(&["nvim", "plugin"]) && (base.ends_with(".vim") || base.ends_with(".lua")))
+    {
+        return Some((
+            "编辑器启动配置（.vimrc/.config/nvim/init.lua/.emacs.d/init.el 等，或 .vim/plugin、nvim/plugin 里的插件脚本；落到家目录/配置目录后打开编辑器就自动执行，可调用任意命令）",
+            "editor startup config (.vimrc, .config/nvim/init.lua, .emacs.d/init.el, or plugin scripts under .vim/plugin / nvim/plugin; once in a home/config directory it runs automatically when the editor opens and can call arbitrary commands)",
+        ));
+    }
     None
 }
 
@@ -4979,7 +5001,8 @@ fn build_report(
         // .vscode/tasks.json（runOn: folderOpen）、.devcontainer
         // 生命周期命令、autostart/LaunchAgents/systemd user/
         // Windows 启动文件夹/cron、shell 启动文件、.envrc、
-        // PowerShell profile。dotfiles/家目录备份带这些是正当
+        // PowerShell profile、Python 启动钩子、编辑器启动配置。
+        // dotfiles/家目录备份带这些是正当
         // 用途，故 warn 不硬拒（strict/agent/release 升 high）。
         if !e.is_dir {
             if let Some((kind_zh, kind_en)) = autorun_config_kind(name) {
@@ -4989,11 +5012,11 @@ fn build_report(
                     name.clone(),
                     if lang.is_zh() {
                         format!(
-                            "含自动执行配置：{kind_zh}。解压到对应位置后无需手动运行，打开文件夹/登录/开终端就可能执行包里带来的命令"
+                            "含自动执行配置：{kind_zh}。解压到对应位置后无需手动运行，打开文件夹/登录/开终端/开编辑器就可能执行包里带来的命令"
                         )
                     } else {
                         format!(
-                            "contains auto-run configuration: {kind_en}. Extracted into place it needs no manual launch — opening the folder, logging in, or starting a terminal may run commands from this archive"
+                            "contains auto-run configuration: {kind_en}. Extracted into place it needs no manual launch — opening the folder, logging in, or starting a terminal/editor may run commands from this archive"
                         )
                     },
                     pick(

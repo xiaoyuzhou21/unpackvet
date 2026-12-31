@@ -427,7 +427,7 @@ zh:{
       "包里带 .git/.hg/.svn 元数据。解压进已有仓库可能埋入可执行 hooks 或改写仓库配置（如 .git/hooks、.git/config 的 core.fsmonitor），之后跑 git/hg 命令就可能执行包里带来的代码。命令行版报 VCS_METADATA（默认警告，strict/agent/release 策略升为高并拦截）。",
       "不要解压进已有仓库；确需整仓备份恢复时先核对 hooks 与 config 内容。"];},
     autorunConfig:function(name){return ["自动执行配置："+name,
-      "包里带不用手动运行就会自己执行的配置（.vscode/tasks.json 打开文件夹自动跑、.devcontainer 生命周期命令、autostart/LaunchAgents/systemd user/Windows 启动文件夹/cron、shell 启动文件、.envrc、PowerShell profile、Python 启动钩子 sitecustomize.py/usercustomize.py 与 site-packages 里的 .pth）。解压到对应位置后，打开文件夹/登录/开终端就可能执行包里带来的命令。命令行版报 AUTORUN_CONFIG（默认警告，strict/agent/release 策略升为高并拦截）。",
+      "包里带不用手动运行就会自己执行的配置（.vscode/tasks.json 打开文件夹自动跑、.devcontainer 生命周期命令、autostart/LaunchAgents/systemd user/Windows 启动文件夹/cron、shell 启动文件、.envrc、PowerShell profile、Python 启动钩子 sitecustomize.py/usercustomize.py 与 site-packages 里的 .pth、编辑器启动配置 .vimrc/nvim init/emacs init 与插件脚本）。解压到对应位置后，打开文件夹/登录/开终端就可能执行包里带来的命令。命令行版报 AUTORUN_CONFIG（默认警告，strict/agent/release 策略升为高并拦截）。",
       "先打开看清里面要执行的命令；来源不明时不要解压进家目录或项目根目录。"];},
     credentialPlant:function(name){return ["SSH 访问植入文件："+name,
       "包里带能给别人开 SSH 登录门或执行命令的文件（authorized_keys、.ssh/config 的 ProxyCommand、.ssh/rc、.ssh/environment、.ssh/known_hosts）。解压进家目录后，持有对应私钥的人就能登录这台机器，或在 ssh/登录时执行包里带来的命令。命令行版报 CREDENTIAL_PLANT（默认警告，strict/agent/release 策略升为高并拦截）。",
@@ -540,7 +540,7 @@ en:{
       "The archive carries .git/.hg/.svn metadata. Extracting into an existing repository can plant executable hooks or rewrite repo config (e.g. .git/hooks, core.fsmonitor in .git/config), so later git/hg commands may run code from this archive. The CLI reports VCS_METADATA (warn by default, high and blocking under strict/agent/release).",
       "Do not extract into an existing repository; for a deliberate full-repo restore, inspect the hooks and config first."];},
     autorunConfig:function(name){return ["Auto-run configuration: "+name,
-      "The archive carries configuration that executes by itself once in place (.vscode/tasks.json folder-open tasks, .devcontainer lifecycle commands, autostart/LaunchAgents/systemd user/Windows Startup/cron, shell startup files, .envrc, PowerShell profiles, Python startup hooks sitecustomize.py/usercustomize.py and site-packages .pth files). Opening the folder, logging in, or starting a terminal may run commands from this archive. The CLI reports AUTORUN_CONFIG (warn by default, high and blocking under strict/agent/release).",
+      "The archive carries configuration that executes by itself once in place (.vscode/tasks.json folder-open tasks, .devcontainer lifecycle commands, autostart/LaunchAgents/systemd user/Windows Startup/cron, shell startup files, .envrc, PowerShell profiles, Python startup hooks sitecustomize.py/usercustomize.py and site-packages .pth files, editor startup config .vimrc/nvim init/emacs init and plugin scripts). Opening the folder, logging in, or starting a terminal may run commands from this archive. The CLI reports AUTORUN_CONFIG (warn by default, high and blocking under strict/agent/release).",
       "Read the commands inside first; if the source is untrusted, do not extract it into a home directory or project root."];},
     credentialPlant:function(name){return ["SSH access-planting file: "+name,
       "The archive carries a file that can grant SSH login or run commands (authorized_keys, .ssh/config ProxyCommand, .ssh/rc, .ssh/environment, .ssh/known_hosts). Extracted into a home directory, whoever holds the matching private key can log in to this machine, or commands from the archive run on ssh/login. The CLI reports CREDENTIAL_PLANT (warn by default, high and blocking under strict/agent/release).",
@@ -681,6 +681,13 @@ function analyze(entries){
       baseN===".envrc"||/_profile\.ps1$/.test(baseN)||
       baseN==="sitecustomize.py"||baseN==="usercustomize.py"||
       ((parentN==="site-packages"||parentN==="dist-packages")&&/\.pth$/.test(baseN))||
+      [".vimrc","_vimrc",".gvimrc","_gvimrc",".emacs",".spacemacs"].indexOf(baseN)>=0||
+      (parentN==="nvim"&&(baseN==="init.lua"||baseN==="init.vim"))||
+      ((parentN===".emacs.d"||parentN===".doom.d")&&(baseN==="init.el"||baseN==="config.el"))||
+      (joinedN.indexOf("/.config/emacs/")>=0&&parentN==="emacs"&&baseN==="init.el")||
+      (parentN===".atom"&&(baseN==="init.js"||baseN==="init.coffee"))||
+      (joinedN.indexOf("/.vim/plugin/")>=0&&/\.vim$/.test(baseN))||
+      (joinedN.indexOf("/nvim/plugin/")>=0&&(/\.vim$/.test(baseN)||/\.lua$/.test(baseN)))||
       (joinedN.indexOf("/.config/fish/")>=0&&(baseN==="config.fish"||(joinedN.indexOf("/conf.d/")>=0&&/\.fish$/.test(baseN)))));
     if(autorun) add("warn",f.autorunConfig(name));
 

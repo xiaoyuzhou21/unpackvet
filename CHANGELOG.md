@@ -10,6 +10,28 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.10] — 2027-01-01
+
+### Added
+
+- **`AUTORUN_CONFIG` now covers editor startup config**: editor
+  startup scripts run arbitrary commands when the editor opens,
+  so `.vimrc` / `_vimrc` / `.gvimrc` / `_gvimrc`, `nvim/init.lua`
+  / `init.vim`, `.emacs` / `.spacemacs`, `.emacs.d/init.el` /
+  `config.el`, `.doom.d/init.el` / `config.el`,
+  `.config/emacs/init.el`, `.atom/init.js` / `init.coffee`, and
+  plugin scripts under `.vim/plugin/` (`*.vim`) and
+  `nvim/plugin/` (`*.vim`/`*.lua`) are flagged. Only positions an
+  editor auto-loads count: a bare `vimrc`, a plugin repo's root
+  `plugin/*.vim`, `.config/nvim/lua/*` (needs an explicit
+  `require` from init), `.vim/colors/*` and editor
+  `settings.json` files are not flagged. Matching is by
+  normalised path components (case and Windows trailing-dot
+  forms count). Same contract as the rest of `AUTORUN_CONFIG`:
+  warn by default (a dotfiles backup is legitimate),
+  `strict`/`agent`/`release` escalate to high and block, in
+  `extract` too. Demo page mirrors the check.
+
 ## [0.5.9] — 2027-01-01
 
 ### Added
