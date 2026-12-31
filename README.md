@@ -46,7 +46,7 @@ strict` be the extraction step.
 
 Drag a ZIP/TAR/gzip/bzip2 archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, legacy-encoding filename mojibake. The app never extracts and never modifies the file (controlled extraction is CLI-only: `unpackvet extract --policy strict`).
 
-**[⬇️ Download the desktop app (v0.5.7, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.7)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
+**[⬇️ Download the desktop app (v0.5.8, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.8)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
 
 ## Install (one line / let your AI do it / manual)
 
@@ -111,6 +111,22 @@ unpackvet covers two slices of the archive workflow: the
 
 ## Status
 
+v0.5.8 — **developer-tool config-planting warning** (new
+warn-level `TOOL_CONFIG_PLANT`: `.gitconfig`/`.config/git/config`,
+`.aws/config` (`credential_process`), `.docker/config.json`
+(`credsStore`), `.kube/config` (exec credential plugin),
+`.cargo/config.toml` (`build.rustc-wrapper`), `.yarnrc.yml`
+(`yarnPath`), `.npmrc`, `.gradle/init.gradle`, `.terraformrc` and
+`.gnupg/gpg-agent.conf` name a command the tool will run later,
+or redirect dependency/credential sources, once extracted into a
+home/project directory — the next ordinary tool run may execute
+a command from the archive. A dotfiles/project backup
+legitimately carries these, so this warns by default instead of
+hard-refusing, and the `strict`/`agent`/`release` presets
+escalate it to high and block, in `extract` too. Plain
+credential stores (`.aws/credentials`/`.git-credentials`/
+`.netrc`) are not flagged. SARIF rule registered; demo page
+mirrors it.)
 v0.5.7 — **AI agent config-planting warning** (new warn-level
 `AGENT_CONFIG_PLANT`: `.mcp.json`, `.claude/settings.json`
 (hooks + permission allow rules), `.cursor/mcp.json`,
@@ -371,7 +387,7 @@ can waive**:
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.5.7
+- uses: xiaoyuzhou21/unpackvet@v0.5.8
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -433,7 +449,7 @@ unpackvet check examples/evil.zip --json --lang en
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.5.7",
+  "version": "0.5.8",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -555,6 +571,7 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 | `AUTORUN_CONFIG`          | warn     | An entry is auto-run configuration that executes by itself once extracted into place: `.vscode/tasks.json` (folder-open tasks), `.devcontainer/` lifecycle commands, `.config/autostart/*.desktop`, `LaunchAgents`/`LaunchDaemons` plists, `systemd/user/` units, the Windows Startup folder, `cron.d`-style jobs, shell startup files (`.bashrc`/`.zshrc`/…), fish startup config, `.envrc`, PowerShell `*_profile.ps1`. Warn by default (a dotfiles/home backup is legitimate); `strict`/`agent`/`release` escalate to high and block. `.vscode/settings.json`/`launch.json`, `.github/workflows/*`, `Makefile`/`package.json` are not flagged. |
 | `CREDENTIAL_PLANT`        | warn     | An entry is an SSH access-planting file: `authorized_keys`/`authorized_keys2` (in `~/.ssh` it lets the matching private-key holder log in), `.ssh/config` (`ProxyCommand` runs on every ssh), `.ssh/rc` (runs on SSH login), `.ssh/environment`, `.ssh/known_hosts` (can pin trust in an impersonating server). Warn by default (a home backup is legitimate); `strict`/`agent`/`release` escalate to high and block. Key files themselves (`id_ed25519`, `id_rsa.pub`) are not flagged. |
 | `AGENT_CONFIG_PLANT`      | warn     | An entry is AI agent tool config that defines commands the tool will launch: `.mcp.json` (project-level MCP server definitions), `.claude/settings.json`/`settings.local.json` (hooks + permission allow rules), `.cursor/mcp.json`, `.vscode/mcp.json`, `.codex/config.toml` (`mcp_servers`), `.gemini/settings.json` (`mcpServers`/hooks). Extracted into a project/home directory, commands from the archive may run when the project is opened with the agent (some tools ask for approval before starting an MCP server). Warn by default (a project/dotfiles backup is legitimate); `strict`/`agent`/`release` escalate to high and block. Plain instruction text (`CLAUDE.md`/`AGENTS.md`/`.cursor/rules/*`) is not flagged. |
+| `TOOL_CONFIG_PLANT`       | warn     | An entry is developer-tool config that names a command the tool will run later, or redirects dependency/credential sources: `.gitconfig`/`.config/git/config` (`core.fsmonitor`/`core.pager`/`core.sshCommand`/`credential.helper`/`!` aliases), `.aws/config` (`credential_process`), `.docker/config.json` (`credsStore`/`credHelpers`), `.kube/config` (exec credential plugin), `.cargo/config.toml` (`build.rustc-wrapper`/credential provider/source replacement), `.yarnrc.yml`/`.yarnrc` (`yarnPath`), `.npmrc` (`script-shell`/registry redirect), `.gradle/init.gradle(.kts)` (runs on every Gradle invocation), `.terraformrc` (`credentials_helper`), `.gnupg/gpg-agent.conf` (`pinentry-program`). Extracted into a home/project directory, the next run of that tool may execute a command from the archive. Warn by default (a dotfiles/project backup is legitimate); `strict`/`agent`/`release` escalate to high and block. Plain credential stores (`.aws/credentials`/`.git-credentials`/`.netrc`) are not flagged. |
 | `UNSUPPORTED_FORMAT`       | high, exit `2` | xz/zstd-compressed TAR, RAR, 7z etc. — explicitly reported, never pretended checked. |
 | `GZIP_INNER_UNKNOWN` / `BZIP2_INNER_UNKNOWN` | warn | Single-file gzip/bzip2 with unknown inner type: the whole stream was verified and its size measured, but only the outer layer was checked; inner contents were not checked. |
 | `MALWARE_DETECTED` | critical (`--content-scan`) | External ClamAV flags the entry contents as malware (signature in message). |

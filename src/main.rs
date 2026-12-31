@@ -223,6 +223,7 @@ impl Policy {
                 "AUTORUN_CONFIG",
                 "CREDENTIAL_PLANT",
                 "AGENT_CONFIG_PLANT",
+                "TOOL_CONFIG_PLANT",
             ],
             Policy::Windows => &["WINDOWS_RESERVED", "LONG_PATH", "CASE_COLLISION"],
             Policy::Linux => &["SYMLINK", "HARDLINK"],
@@ -238,6 +239,7 @@ impl Policy {
                 "AUTORUN_CONFIG",
                 "CREDENTIAL_PLANT",
                 "AGENT_CONFIG_PLANT",
+                "TOOL_CONFIG_PLANT",
             ],
             Policy::Release => &[
                 "DUPLICATE_ENTRY",
@@ -251,6 +253,7 @@ impl Policy {
                 "AUTORUN_CONFIG",
                 "CREDENTIAL_PLANT",
                 "AGENT_CONFIG_PLANT",
+                "TOOL_CONFIG_PLANT",
             ],
             _ => &[],
         };
@@ -3984,6 +3987,87 @@ fn agent_config_plant_kind(name: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// Developer-tool config that names a command the tool will run
+/// later, or redirects where it fetches code from: `.gitconfig` /
+/// `.config/git/config` (`core.fsmonitor`, `core.pager`,
+/// `core.sshCommand`, `credential.helper`, `!` aliases),
+/// `.aws/config` (`credential_process`), `.docker/config.json`
+/// (`credsStore`/`credHelpers`), `.kube/config` (exec credential
+/// plugin), `.cargo/config(.toml)` (`build.rustc-wrapper`,
+/// credential provider, source replacement), `.yarnrc.yml` /
+/// `.yarnrc` (`yarnPath`), `.npmrc` (`script-shell`, registry
+/// redirect), `.gradle/init.gradle(.kts)` (init script runs on
+/// every Gradle invocation), `.terraformrc`
+/// (`credentials_helper`) and `.gnupg/gpg-agent.conf`
+/// (`pinentry-program`). Extracted into a home or project
+/// directory, the next ordinary tool run may execute a command
+/// the archive brought. Plain credential stores
+/// (`.aws/credentials`, `.git-credentials`, `.netrc`) are
+/// deliberately not flagged: carrying a secret is a content
+/// question, and extracting it runs nothing. A dotfiles/project
+/// backup legitimately carries these, so the finding is warn by
+/// default (strict/agent/release escalate).
+fn tool_config_plant_kind(name: &str) -> Option<(&'static str, &'static str)> {
+    let comps: Vec<String> = name
+        .replace('\\', "/")
+        .split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .map(|c| c.trim_end_matches(['.', ' ']).to_ascii_lowercase())
+        .collect();
+    let base = comps.last()?.as_str();
+    let parent = comps.len().checked_sub(2).map(|i| comps[i].as_str());
+    let grandparent = comps.len().checked_sub(3).map(|i| comps[i].as_str());
+    if base == ".gitconfig"
+        || (grandparent == Some(".config") && parent == Some("git") && base == "config")
+    {
+        return Some((
+            "Git 全局配置（.gitconfig/.config/git/config，可用 core.fsmonitor、core.pager、core.sshCommand、credential.helper 或 ! 别名在跑 git 时执行命令）",
+            "global Git config (.gitconfig/.config/git/config; core.fsmonitor, core.pager, core.sshCommand, credential.helper or a ! alias can run a command when git runs)",
+        ));
+    }
+    match (parent, base) {
+        (Some(".aws"), "config") => Some((
+            "AWS CLI 配置（.aws/config，可用 credential_process 在取凭据时执行命令）",
+            "AWS CLI config (.aws/config; credential_process can run a command when credentials are fetched)",
+        )),
+        (Some(".docker"), "config.json") => Some((
+            "Docker 客户端配置（.docker/config.json，可用 credsStore/credHelpers 指定要执行的凭据助手程序）",
+            "Docker client config (.docker/config.json; credsStore/credHelpers can name a credential-helper program to execute)",
+        )),
+        (Some(".kube"), "config") => Some((
+            "Kubernetes 配置（.kube/config，可用 exec 凭据插件在取凭据时执行命令）",
+            "Kubernetes config (.kube/config; an exec credential plugin can run a command when credentials are fetched)",
+        )),
+        (Some(".cargo"), "config.toml" | "config") => Some((
+            "Cargo 配置（.cargo/config.toml，可用 build.rustc-wrapper/credential-provider 在构建时执行程序，也可替换依赖来源）",
+            "Cargo config (.cargo/config.toml; build.rustc-wrapper/credential-provider can run a program at build time, and sources can be replaced)",
+        )),
+        (Some(".gradle"), "init.gradle" | "init.gradle.kts") => Some((
+            "Gradle 初始化脚本（.gradle/init.gradle，每次跑 Gradle 都会执行）",
+            "Gradle init script (.gradle/init.gradle; runs on every Gradle invocation)",
+        )),
+        (Some(".gnupg"), "gpg-agent.conf") => Some((
+            "GnuPG agent 配置（.gnupg/gpg-agent.conf，可用 pinentry-program 指定要执行的程序）",
+            "GnuPG agent config (.gnupg/gpg-agent.conf; pinentry-program can name a program to execute)",
+        )),
+        _ => match base {
+            ".yarnrc.yml" | ".yarnrc" => Some((
+                "Yarn 配置（.yarnrc.yml，可用 yarnPath 让 yarn 运行包里带来的 JS）",
+                "Yarn config (.yarnrc.yml; yarnPath can make yarn run JavaScript brought by this archive)",
+            )),
+            ".npmrc" => Some((
+                "npm 配置（.npmrc，可用 script-shell 改变脚本执行方式，也可把依赖来源改道到别的 registry）",
+                "npm config (.npmrc; script-shell can change how scripts execute, and the registry can be redirected)",
+            )),
+            ".terraformrc" => Some((
+                "Terraform 配置（.terraformrc，可用 credentials_helper 指定要执行的凭据助手程序）",
+                "Terraform config (.terraformrc; credentials_helper can name a credential-helper program to execute)",
+            )),
+            _ => None,
+        },
+    }
+}
+
 fn autorun_config_kind(name: &str) -> Option<(&'static str, &'static str)> {
     let comps: Vec<String> = name
         .replace('\\', "/")
@@ -4969,6 +5053,41 @@ fn build_report(
                         lang,
                         "先打开看清里面定义的命令/hooks/放行规则，再决定是否解压进项目；来源不明时不要解压进项目或家目录",
                         "read the commands/hooks/allow rules it defines first, then decide whether to extract it into a project; if the source is untrusted, do not extract it into a project or home directory",
+                    ),
+                ));
+            }
+        }
+
+        // 开发者工具配置植入（TOOL_CONFIG_PLANT）：.gitconfig、
+        // .aws/config、.docker/config.json、.kube/config、
+        // .cargo/config.toml、.yarnrc.yml、.npmrc、
+        // .gradle/init.gradle、.terraformrc、
+        // .gnupg/gpg-agent.conf 解压进家目录/项目后，下一次跑
+        // 对应工具时可能执行其中定义的命令（credential_process、
+        // credsStore、exec 插件、rustc-wrapper、yarnPath 等），
+        // 或把依赖来源改道。dotfiles/项目备份带这些是正当用途，
+        // warn 不硬拒（strict/agent/release 升 high）。纯凭据
+        // 存储（.aws/credentials、.git-credentials、.netrc）
+        // 不报：解压动作本身不执行任何东西。
+        if !e.is_dir {
+            if let Some((kind_zh, kind_en)) = tool_config_plant_kind(name) {
+                findings.push(Finding::new(
+                    Severity::Warn,
+                    "TOOL_CONFIG_PLANT",
+                    name.clone(),
+                    if lang.is_zh() {
+                        format!(
+                            "含开发者工具配置植入文件：{kind_zh}。解压进家目录/项目后，下一次跑对应工具时可能执行其中定义的命令，或把依赖/凭据来源改道"
+                        )
+                    } else {
+                        format!(
+                            "contains a developer-tool config-planting file: {kind_en}. Extracted into a home or project directory, the next run of that tool may execute a command it defines, or fetch dependencies/credentials from a redirected source"
+                        )
+                    },
+                    pick(
+                        lang,
+                        "先打开看清里面定义的命令与来源地址，再决定是否解压进家目录/项目；来源不明时不要解压到对应位置",
+                        "read the commands and source addresses it defines first, then decide whether to extract it into place; if the source is untrusted, do not extract it into a home or project directory",
                     ),
                 ));
             }
@@ -6596,6 +6715,11 @@ const SARIF_RULES: &[(&str, &str, &str)] = &[
     (
         "AGENT_CONFIG_PLANT",
         "AI agent tool config entry (.mcp.json, .claude/settings.json, .cursor/mcp.json, .vscode/mcp.json, .codex/config.toml, .gemini/settings.json) can define commands the tool will launch, hooks, or allow rules",
+        "warning",
+    ),
+    (
+        "TOOL_CONFIG_PLANT",
+        "Developer-tool config entry (.gitconfig, .aws/config, .docker/config.json, .kube/config, .cargo/config.toml, .yarnrc.yml, .npmrc, .gradle/init.gradle, .terraformrc, .gnupg/gpg-agent.conf) can define a command the tool will run or redirect dependency/credential sources",
         "warning",
     ),
     (

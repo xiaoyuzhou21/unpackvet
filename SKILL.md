@@ -68,7 +68,7 @@ and do not extract first and check later.
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.5.7",
+  "version": "0.5.8",
   "file": "downloads.zip",
   "format": "zip",
   "entries": 128,
@@ -182,6 +182,7 @@ and do not extract first and check later.
 | `AUTORUN_CONFIG` | warn | Warn; entry is auto-run configuration (`.vscode/tasks.json`, `.devcontainer/`, autostart/LaunchAgents/systemd user/Windows Startup/cron, shell startup files, `.envrc`, PowerShell profiles) that executes without manual launch once in place. Read its commands before extracting into a home directory or project root; `strict`/`agent`/`release` escalate to high and block. |
 | `CREDENTIAL_PLANT` | warn | Warn; entry is an SSH access-planting file (`authorized_keys`, `.ssh/config` ProxyCommand, `.ssh/rc`, `.ssh/environment`, `.ssh/known_hosts`) that grants SSH login or runs commands once extracted into a home directory. Do not extract into a home directory; `strict`/`agent`/`release` escalate to high and block. |
 | `AGENT_CONFIG_PLANT` | warn | Warn; entry is AI agent tool config (`.mcp.json`, `.claude/settings.json` hooks/allow rules, `.cursor/mcp.json`, `.vscode/mcp.json`, `.codex/config.toml`, `.gemini/settings.json`) that defines commands the tool will launch, hooks, or allow rules once extracted into a project/home directory; commands from the archive may run when the project is opened with the agent (some tools ask for approval before starting an MCP server). Read the commands/hooks/allow rules it defines before extracting into a project; `strict`/`agent`/`release` escalate to high and block. |
+| `TOOL_CONFIG_PLANT` | warn | Warn; entry is developer-tool config (`.gitconfig`/`.config/git/config`, `.aws/config` `credential_process`, `.docker/config.json` `credsStore`, `.kube/config` exec plugin, `.cargo/config.toml` `rustc-wrapper`, `.yarnrc.yml` `yarnPath`, `.npmrc`, `.gradle/init.gradle`, `.terraformrc`, `.gnupg/gpg-agent.conf`) that names a command the tool will run later or redirects dependency/credential sources once extracted into a home/project directory. Read the commands and source addresses it defines before extracting into place; `strict`/`agent`/`release` escalate to high and block. |
 | `DUPLICATE_ENTRY` | warn | Warn; same canonical extraction path (`./a.txt` = `a.txt`); later entries silently overwrite earlier ones. |
 | `PATH_CONFLICT` | high | Block; directory and file claim one path (`d/` + `d`) or entry under a file (`a` + `a/b.txt`); extraction depends on order/tool. |
 | `WINDOWS_RESERVED` | warn | Warn; extraction on Windows will fail or rename. |

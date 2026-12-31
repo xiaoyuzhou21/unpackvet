@@ -435,6 +435,9 @@ zh:{
     agentConfigPlant:function(name){return ["AI Agent 工具配置植入文件："+name,
       "包里带 AI Agent 工具会加载的配置（.mcp.json、.claude/settings.json、.cursor/mcp.json、.vscode/mcp.json、.codex/config.toml、.gemini/settings.json），其中可定义工具会启动的 MCP server 命令、hooks 或放行规则。解压进项目/家目录后，包里带来的命令可能在你用 Agent 打开项目时运行（有些工具启动 MCP 前会先问你批准）。命令行版报 AGENT_CONFIG_PLANT（默认警告，strict/agent/release 策略升为高并拦截）。",
       "先打开看清里面定义的命令/hooks/放行规则，再决定是否解压进项目。"];},
+    toolConfigPlant:function(name){return ["开发者工具配置植入文件："+name,
+      "包里带开发者工具会加载的配置（.gitconfig、.aws/config 的 credential_process、.docker/config.json 的 credsStore、.kube/config 的 exec 插件、.cargo/config.toml 的 rustc-wrapper、.yarnrc.yml 的 yarnPath、.npmrc、.gradle/init.gradle、.terraformrc、.gnupg/gpg-agent.conf），其中可定义工具之后会执行的命令，或改道依赖/凭据来源。解压进家目录/项目后，下一次跑对应工具可能执行包里带来的命令。命令行版报 TOOL_CONFIG_PLANT（默认警告，strict/agent/release 策略升为高并拦截）。",
+      "先打开看清里面定义的命令与来源地址，再决定是否解压进家目录/项目。"];},
     windowsCollision:function(a,b){return ["Windows 同路径冲突："+a+" 与 "+b,
       "Windows 会剥掉每段结尾的点和空格（a.txt. 落到 a.txt），两个条目在 Windows 上是同一路径，会互相覆盖。",
       "不要直接解压，让发送方去掉尾点/空格改名，或只在 Linux 上处理。"];},
@@ -545,6 +548,9 @@ en:{
     agentConfigPlant:function(name){return ["AI agent tool config-planting file: "+name,
       "The archive carries config an AI agent tool loads (.mcp.json, .claude/settings.json, .cursor/mcp.json, .vscode/mcp.json, .codex/config.toml, .gemini/settings.json), which can define MCP server commands the tool will launch, hooks, or allow rules. Extracted into a project or home directory, commands from this archive may run when you open the project with the agent (some tools ask for approval before starting an MCP server). The CLI reports AGENT_CONFIG_PLANT (warn by default, high and blocking under strict/agent/release).",
       "Read the commands/hooks/allow rules it defines first, then decide whether to extract it into a project."];},
+    toolConfigPlant:function(name){return ["Developer tool config-planting file: "+name,
+      "The archive carries config a developer tool loads (.gitconfig, .aws/config credential_process, .docker/config.json credsStore, .kube/config exec plugins, .cargo/config.toml rustc-wrapper, .yarnrc.yml yarnPath, .npmrc, .gradle/init.gradle, .terraformrc, .gnupg/gpg-agent.conf), which can define commands the tool runs later or redirect dependency/credential sources. Extracted into a home directory or project, the next run of that tool may execute commands from this archive. The CLI reports TOOL_CONFIG_PLANT (warn by default, high and blocking under strict/agent/release).",
+      "Read the commands and source URLs it defines first, then decide whether to extract it into a home directory or project."];},
     windowsCollision:function(a,b){return ["Windows path collision: "+a+" vs "+b,
       "Windows strips trailing dots and spaces from every component (a.txt. lands on a.txt), so the two entries are one path on Windows and overwrite each other.",
       "Do not extract directly; ask the sender to rename without trailing dots/spaces, or handle it on Linux."];},
@@ -689,6 +695,18 @@ function analyze(entries){
       (parentN===".codex"&&baseN==="config.toml")||
       (parentN===".gemini"&&baseN==="settings.json"));
     if(agentConfigPlant) add("warn",f.agentConfigPlant(name));
+    var grandparentN=segsN[segsN.length-3]||"";
+    var toolConfigPlant=!e.isDir&&(
+      baseN===".gitconfig"||(grandparentN===".config"&&parentN==="git"&&baseN==="config")||
+      (parentN===".aws"&&baseN==="config")||
+      (parentN===".docker"&&baseN==="config.json")||
+      (parentN===".kube"&&baseN==="config")||
+      (parentN===".cargo"&&(baseN==="config.toml"||baseN==="config"))||
+      baseN===".yarnrc.yml"||baseN===".yarnrc"||baseN===".npmrc"||
+      (parentN===".gradle"&&(baseN==="init.gradle"||baseN==="init.gradle.kts"))||
+      baseN===".terraformrc"||
+      (parentN===".gnupg"&&baseN==="gpg-agent.conf"));
+    if(toolConfigPlant) add("warn",f.toolConfigPlant(name));
 
     if(/(^|\/)__MACOSX\//.test(name)||/(^|\/)\.DS_Store$/.test(name))
       add("info",f.noise(name));

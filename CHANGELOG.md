@@ -10,6 +10,36 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.8] — 2026-12-31
+
+### Added
+
+- **New `TOOL_CONFIG_PLANT` (warn)**: developer-tool config that
+  names a command the tool will run later, or redirects
+  dependency/credential sources, is flagged — `.gitconfig` /
+  `.config/git/config` (`core.fsmonitor`, `core.pager`,
+  `core.sshCommand`, `credential.helper`, `!` aliases),
+  `.aws/config` (`credential_process`), `.docker/config.json`
+  (`credsStore`/`credHelpers`), `.kube/config` (exec credential
+  plugin), `.cargo/config.toml` / `.cargo/config`
+  (`build.rustc-wrapper`, credential provider, source
+  replacement), `.yarnrc.yml` / `.yarnrc` (`yarnPath`),
+  `.npmrc` (`script-shell`, registry redirect),
+  `.gradle/init.gradle` / `init.gradle.kts` (runs on every
+  Gradle invocation), `.terraformrc` (`credentials_helper`) and
+  `.gnupg/gpg-agent.conf` (`pinentry-program`). Extracted into
+  a home or project directory, the next ordinary run of that
+  tool may execute a command the archive brought. Matching is
+  by normalised path components (case and Windows trailing-dot
+  forms count). A dotfiles/project backup legitimately carries
+  these, so this warns by default rather than hard-refusing;
+  the `strict`, `agent` and `release` presets escalate it to
+  high and block, in `extract` too (nothing written). Plain
+  credential stores (`.aws/credentials`, `.git-credentials`,
+  `.netrc`) and generic `config.json`/`config.toml` outside
+  those directories are not flagged. SARIF rule registered;
+  demo page mirrors the check.
+
 ## [0.5.7] — 2026-12-31
 
 ### Added

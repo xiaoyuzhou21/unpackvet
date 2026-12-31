@@ -1262,6 +1262,94 @@ fn agent_config_plant_warns_and_escalates() {
 }
 
 #[test]
+fn tool_config_plant_warns_and_escalates() {
+    // Developer-tool config that names a command the tool will run
+    // later (credential helpers, exec plugins, wrappers) or
+    // redirects dependency sources, once extracted into a home or
+    // project directory. Warn by default (dotfiles/project backups
+    // are legitimate), high under strict/agent/release.
+    let flagged = [
+        ".gitconfig",
+        "home/user/.gitconfig",
+        ".GITCONFIG",
+        ".config/git/config",
+        ".aws/config",
+        ".docker/config.json",
+        ".kube/config",
+        ".cargo/config.toml",
+        ".cargo/config",
+        "proj/.cargo/config.toml",
+        ".yarnrc.yml",
+        ".yarnrc",
+        ".npmrc",
+        ".gradle/init.gradle",
+        ".gradle/init.gradle.kts",
+        ".terraformrc",
+        ".gnupg/gpg-agent.conf",
+    ];
+    for name in flagged {
+        let bytes = build_zip(&[z(name, b"x")]);
+        let (code, stdout, _) = run_unpackvet("tool.zip", &bytes, &["--json"]);
+        assert_eq!(code, 0, "{name:?} is warn-only by default: {stdout}");
+        assert_eq!(
+            stdout.matches("\"code\":\"TOOL_CONFIG_PLANT\"").count(),
+            1,
+            "{name:?} must be flagged exactly once: {stdout}"
+        );
+        assert!(
+            stdout.contains("\"severity\":\"warn\""),
+            "{name:?}: {stdout}"
+        );
+    }
+    let bytes = build_zip(&[z(".aws/config", b"x")]);
+    for policy in ["agent", "release", "strict"] {
+        let (code, stdout, _) = run_unpackvet("tool.zip", &bytes, &["--json", "--policy", policy]);
+        assert_eq!(code, 1, "{policy} must block TOOL_CONFIG_PLANT: {stdout}");
+        assert!(
+            stdout.contains("\"severity\":\"high\""),
+            "{policy}: {stdout}"
+        );
+    }
+    // Not tool-config planting: plain credential stores (extracting
+    // them runs nothing), generic names outside the tool dirs,
+    // lookalikes.
+    let clean = [
+        ".aws/credentials",
+        ".git-credentials",
+        ".netrc",
+        ".cargo/credentials.toml",
+        "config.json",
+        "config.toml",
+        "config",
+        "docs/.gitconfig.md",
+        ".docker/daemon.json",
+        "src/main.rs",
+    ];
+    for name in clean {
+        let bytes = build_zip(&[z(name, b"x")]);
+        let (code, stdout, _) = run_unpackvet("tool.zip", &bytes, &["--json"]);
+        assert_eq!(code, 0, "{name:?}: {stdout}");
+        assert!(
+            !stdout.contains("TOOL_CONFIG_PLANT"),
+            "{name:?} must not be flagged: {stdout}"
+        );
+    }
+    // Extract: warn-only by default, refused under --policy agent
+    // with nothing written.
+    let bytes = build_zip(&[z(".gitconfig", b"x"), z("a.txt", b"1")]);
+    let (code, stdout, _, dir, dest) = run_extract("tool.zip", &bytes, &["--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("TOOL_CONFIG_PLANT"), "{stdout}");
+    assert!(dest.join("a.txt").exists(), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+    let (code, stdout, _, dir, dest) =
+        run_extract("tool.zip", &bytes, &["--json", "--policy", "agent"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!dest.exists(), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn zip_symlink_escape_blocks() {
     // Target is read from the data region: an absolute target is
     // high and blocks at the default --fail-on high.

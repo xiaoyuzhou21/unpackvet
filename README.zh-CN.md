@@ -37,7 +37,7 @@ CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入�
 
 把 ZIP / TAR / tar.gz / tar.bz2 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码文件名乱码。App 只读、永不解压落盘、不改原文件（受控解压仅 CLI：`unpackvet extract --policy strict`）。
 
-**[⬇️ 下载桌面 App（v0.5.7，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.7)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
+**[⬇️ 下载桌面 App（v0.5.8，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.8)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
 
 ## 安装（一键 / 让 AI 装 / 手动）
 
@@ -91,6 +91,19 @@ unpackvet 覆盖压缩包工作流的两个切片：**解压前检查**（`check
 
 ## 状态
 
+v0.5.8——**开发者工具配置植入警告**（新增 warn 级
+`TOOL_CONFIG_PLANT`：`.gitconfig`/`.config/git/config`、
+`.aws/config`（`credential_process`）、`.docker/config.json`
+（`credsStore`）、`.kube/config`（exec 凭据插件）、
+`.cargo/config.toml`（`build.rustc-wrapper`）、`.yarnrc.yml`
+（`yarnPath`）、`.npmrc`、`.gradle/init.gradle`、
+`.terraformrc`、`.gnupg/gpg-agent.conf` 解压进家目录/项目后，
+下一次跑对应工具可能执行其中定义的命令，或把依赖/凭据来源
+改道。dotfiles/项目备份带这些是正当用途，所以默认只警告、
+不硬拒，`strict`/`agent`/`release` 策略升为 high 阻断，
+`extract` 同口径。纯凭据存储（`.aws/credentials`/
+`.git-credentials`/`.netrc`）不报。SARIF 规则已注册，演示页
+同步。）
 v0.5.7——**AI Agent 配置植入警告**（新增 warn 级
 `AGENT_CONFIG_PLANT`：`.mcp.json`、`.claude/settings.json`
 （hooks + permissions 放行规则）、`.cursor/mcp.json`、
@@ -303,7 +316,7 @@ unpackvet extract release.tar.gz --to ./out --policy strict --json
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.5.7
+- uses: xiaoyuzhou21/unpackvet@v0.5.8
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -358,7 +371,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.5.7",
+  "version": "0.5.8",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -468,6 +481,7 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
 | `AUTORUN_CONFIG`          | warn   | 条目是自动执行配置，解压到对应位置后无需手动运行就自己执行：`.vscode/tasks.json`（打开文件夹自动跑的任务）、`.devcontainer/` 生命周期命令、`.config/autostart/*.desktop`、`LaunchAgents`/`LaunchDaemons` plist、`systemd/user/` 单元、Windows 启动文件夹、`cron.d` 类定时任务、shell 启动文件（`.bashrc`/`.zshrc` 等）、fish 启动配置、`.envrc`、PowerShell `*_profile.ps1`。默认警告（dotfiles/家目录备份是正当用途），`strict`/`agent`/`release` 策略升 high 阻断；`.vscode/settings.json`/`launch.json`、`.github/workflows/*`、`Makefile`/`package.json` 不报。 |
 | `CREDENTIAL_PLANT`        | warn   | 条目是 SSH 访问植入文件：`authorized_keys`/`authorized_keys2`（落进 `~/.ssh` 就允许持有对应私钥的人登录）、`.ssh/config`（`ProxyCommand` 每次 ssh 时执行命令）、`.ssh/rc`（SSH 登录时执行）、`.ssh/environment`、`.ssh/known_hosts`（可让本机信任冒充的服务器）。默认警告（家目录备份是正当用途），`strict`/`agent`/`release` 策略升 high 阻断；私钥/公钥文件本身（`id_ed25519`、`id_rsa.pub`）不报。 |
 | `AGENT_CONFIG_PLANT`      | warn   | 条目是 AI Agent 工具配置，可定义工具会启动的命令：`.mcp.json`（项目级 MCP server 定义）、`.claude/settings.json`/`settings.local.json`（hooks + permissions 放行规则）、`.cursor/mcp.json`、`.vscode/mcp.json`、`.codex/config.toml`（`mcp_servers`）、`.gemini/settings.json`（`mcpServers`/hooks）。解压进项目/家目录后，包里带来的命令可能在你用 Agent 打开项目时运行（有些工具启动 MCP 前会先问你批准）。默认警告（项目/dotfiles 备份是正当用途），`strict`/`agent`/`release` 策略升 high 阻断；纯指令文本（`CLAUDE.md`/`AGENTS.md`/`.cursor/rules/*`）不报。 |
+| `TOOL_CONFIG_PLANT`       | warn   | 条目是开发者工具配置，可定义工具之后会执行的命令或改道依赖/凭据来源：`.gitconfig`/`.config/git/config`（`core.fsmonitor`/`core.pager`/`core.sshCommand`/`credential.helper`/`!` 别名）、`.aws/config`（`credential_process`）、`.docker/config.json`（`credsStore`/`credHelpers`）、`.kube/config`（exec 凭据插件）、`.cargo/config.toml`（`build.rustc-wrapper`/credential-provider/来源替换）、`.yarnrc.yml`/`.yarnrc`（`yarnPath`）、`.npmrc`（`script-shell`/registry 改道）、`.gradle/init.gradle(.kts)`（每次跑 Gradle 都执行）、`.terraformrc`（`credentials_helper`）、`.gnupg/gpg-agent.conf`（`pinentry-program`）。解压进家目录/项目后，下一次跑对应工具可能执行包里带来的命令。默认警告（dotfiles/项目备份是正当用途），`strict`/`agent`/`release` 策略升 high 阻断；纯凭据存储（`.aws/credentials`/`.git-credentials`/`.netrc`）不报。 |
 | `UNSUPPORTED_FORMAT`       | high，退出码 `2` | xz/zstd 压缩 TAR、RAR、7z 等明确报告，不假装检查过。          |
 | `GZIP_INNER_UNKNOWN` / `BZIP2_INNER_UNKNOWN` | warn | 单文件 gzip/bzip2 内层类型不明：整流已校验、大小已实测，但只体检了外层，内层内容未检查。 |
 | `MALWARE_DETECTED` | critical（`--content-scan`） | 外部 ClamAV 判定条目内容为恶意软件（签名在消息里）。 |
