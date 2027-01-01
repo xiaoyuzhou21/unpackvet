@@ -4264,6 +4264,32 @@ fn autorun_config_kind(name: &str) -> Option<(&'static str, &'static str)> {
             "debugger/REPL startup config (.gdbinit, .config/gdb/gdbinit and .lldbinit run shell/python when the debugger starts; .irbrc/.pryrc, .Rprofile, .julia/config/startup.jl, .octaverc, MATLAB/startup.m and .ipython/profile_*/startup/*.py / ipython_config.py run automatically at interpreter/REPL startup and can call arbitrary commands)",
         ));
     }
+    // 窗口管理器/桌面会话启动配置：这些配置本身就能在登录时
+    // 执行命令（sway/i3 的 exec、Hyprland 的 exec-once），或
+    // 本身就是启动脚本（bspwmrc、awesome rc.lua、qtile
+    // config.py、xmonad.hs、openbox autostart、fluxbox
+    // startup、herbstluftwm autostart）；.xsessionrc 被
+    // Debian 系 Xsession 在图形登录时 source 执行。只认会被
+    // 自动加载的名字与位置：裸 config、i3status/config（状态
+    // 栏设置）、hypr/hyprpaper.conf（壁纸设置）、
+    // openbox/rc.xml（按键绑定、登录时不执行）、
+    // .fluxbox/init（纯设置）不报。
+    if base == ".xsessionrc"
+        || (matches!(parent, Some("sway" | "i3")) && base == "config")
+        || (parent == Some("hypr") && base == "hyprland.conf")
+        || (parent == Some("bspwm") && base == "bspwmrc")
+        || (parent == Some("awesome") && base == "rc.lua")
+        || (parent == Some("qtile") && base == "config.py")
+        || (matches!(parent, Some("xmonad" | ".xmonad")) && base == "xmonad.hs")
+        || (parent == Some("openbox") && matches!(base, "autostart" | "autostart.sh"))
+        || (parent == Some(".fluxbox") && base == "startup")
+        || (parent == Some("herbstluftwm") && base == "autostart")
+    {
+        return Some((
+            "窗口管理器/桌面会话启动配置（sway/i3 的 config 与 hypr/hyprland.conf 可在登录时 exec/exec-once 执行命令；bspwm/bspwmrc、awesome/rc.lua、qtile/config.py、xmonad/xmonad.hs、openbox/autostart、.fluxbox/startup、herbstluftwm/autostart 本身就是登录时自动执行的启动脚本；.xsessionrc 在图形登录时被 source 执行，可调用任意命令）",
+            "window-manager/desktop-session startup config (sway/i3 config and hypr/hyprland.conf can exec/exec-once commands at login; bspwm/bspwmrc, awesome/rc.lua, qtile/config.py, xmonad/xmonad.hs, openbox/autostart, .fluxbox/startup and herbstluftwm/autostart are startup scripts that run automatically at login; .xsessionrc is sourced at graphical login, and can call arbitrary commands)",
+        ));
+    }
     None
 }
 

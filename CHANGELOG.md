@@ -10,6 +10,28 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.13] — 2027-01-01
+
+### Added
+
+- **`AUTORUN_CONFIG` now covers window-manager/desktop-session
+  startup config**: sway/i3 `config` and `hypr/hyprland.conf`
+  can `exec`/`exec-once` commands at login; `bspwm/bspwmrc`,
+  `awesome/rc.lua`, `qtile/config.py`, `xmonad/xmonad.hs` (and
+  `.xmonad/xmonad.hs`), `openbox/autostart`/`autostart.sh`,
+  `.fluxbox/startup` and `herbstluftwm/autostart` are startup
+  scripts that run automatically when the window manager
+  starts; `.xsessionrc` is sourced at graphical login. Only
+  auto-loaded names and positions count: a bare `config`,
+  `i3status/config` (status-bar settings),
+  `hypr/hyprpaper.conf` (wallpaper settings),
+  `openbox/rc.xml` (key bindings, not run at login) and
+  `.fluxbox/init` (plain settings) are not flagged. Same
+  contract as the rest of `AUTORUN_CONFIG`: warn by default (a
+  dotfiles backup is legitimate), `strict`/`agent`/`release`
+  escalate to high and block, in `extract` too. Demo page
+  mirrors the check.
+
 ## [0.5.12] — 2027-01-01
 
 ### Added

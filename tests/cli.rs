@@ -1086,6 +1086,19 @@ fn autorun_config_warns_and_escalates() {
         ".ipython/profile_work/ipython_config.py",
         ".radare2rc",
         ".rizinrc",
+        ".xsessionrc",
+        ".config/sway/config",
+        "home/user/.config/i3/config",
+        ".config/hypr/hyprland.conf",
+        ".config/bspwm/bspwmrc",
+        ".config/awesome/rc.lua",
+        ".config/qtile/config.py",
+        ".config/xmonad/xmonad.hs",
+        ".xmonad/xmonad.hs",
+        ".config/openbox/autostart",
+        ".config/openbox/autostart.sh",
+        ".fluxbox/startup",
+        ".config/herbstluftwm/autostart",
     ];
     for name in flagged {
         let bytes = build_zip(&[z(name, b"x")]);
@@ -1151,6 +1164,12 @@ fn autorun_config_warns_and_escalates() {
         ".Rhistory",
         ".irb_history",
         "src/startup.m",
+        "config",
+        ".config/i3status/config",
+        ".config/hypr/hyprpaper.conf",
+        ".config/openbox/rc.xml",
+        ".fluxbox/init",
+        ".config/qtile/autostart.sh",
         "src/main.rs",
     ];
     for name in clean {

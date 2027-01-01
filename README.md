@@ -46,7 +46,7 @@ strict` be the extraction step.
 
 Drag a ZIP/TAR/gzip/bzip2 archive in for a read-only pre-extraction check: path traversal, link escapes, zip bombs, double-extension disguises, legacy-encoding filename mojibake. The app never extracts and never modifies the file (controlled extraction is CLI-only: `unpackvet extract --policy strict`).
 
-**[⬇️ Download the desktop app (v0.5.12, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.12)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
+**[⬇️ Download the desktop app (v0.5.13, same Release as the CLI)](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.13)**: macOS `.dmg` / Windows `setup.exe` / Linux `.deb` (plus a portable AppImage) — double-click to install, no tar.gz unpacking. Unsigned build (no certificate bought): macOS right-click → Open on first launch; Windows SmartScreen → More info → Run anyway. Intel Mac not covered yet. See [app/README.md](app/README.md) (Chinese).
 
 ## Install (one line / let your AI do it / manual)
 
@@ -111,6 +111,24 @@ unpackvet covers two slices of the archive workflow: the
 
 ## Status
 
+v0.5.13 — **window-manager/desktop-session startup config
+joins `AUTORUN_CONFIG`** (the warn-level auto-run check now
+also flags sway/i3 `config` and `hypr/hyprland.conf`, which
+can `exec`/`exec-once` commands at login; the startup scripts
+`bspwm/bspwmrc`, `awesome/rc.lua`, `qtile/config.py`,
+`xmonad/xmonad.hs` (and `.xmonad/xmonad.hs`),
+`openbox/autostart`/`autostart.sh`, `.fluxbox/startup` and
+`herbstluftwm/autostart`, which run automatically when the
+window manager starts; and `.xsessionrc`, sourced at
+graphical login. Only auto-loaded names and positions count:
+a bare `config`, `i3status/config` (status-bar settings),
+`hypr/hyprpaper.conf` (wallpaper settings),
+`openbox/rc.xml` (key bindings, not run at login) and
+`.fluxbox/init` (plain settings) are not flagged. Same
+contract as the rest of `AUTORUN_CONFIG`: warn by default (a
+dotfiles backup is legitimate), `strict`/`agent`/`release`
+escalate to high and block, in `extract` too. Demo page
+mirrors it.)
 v0.5.12 — **debugger/REPL startup config joins
 `AUTORUN_CONFIG`** (the warn-level auto-run check now also flags
 `.gdbinit` / `.config/gdb/gdbinit` / `.lldbinit`, which run
@@ -440,7 +458,7 @@ can waive**:
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.5.12
+- uses: xiaoyuzhou21/unpackvet@v0.5.13
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -502,7 +520,7 @@ unpackvet check examples/evil.zip --json --lang en
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.5.12",
+  "version": "0.5.13",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -621,7 +639,7 @@ Part of the [vet spec suite](https://github.com/xiaoyuzhou21/vetkit/blob/main/do
 | `NORMALIZATION_COLLISION`  | high     | Two entries are the same name in different Unicode spellings (NFC vs NFD, e.g. `café.txt` with U+00E9 vs e + U+0301) — they collide on normalization-insensitive filesystems (macOS APFS/HFS+); `extract` refuses them (except `--policy linux`). Canonical decomposition table is Unicode 15.0; compatibility forms (ﬁ etc.) are not folded. |
 | `WINDOWS_NAME_COLLISION`   | high     | Two entries are the same path on Windows once trailing dots/spaces are stripped from every component (`a.txt` vs `a.txt.`, `dir./x.txt` vs `dir/x.txt`) — they overwrite each other on Windows; `extract` refuses them (except `--policy linux`). A lone trailing dot/space is `WINDOWS_RESERVED` warn-only. |
 | `VCS_METADATA`             | warn     | An entry path contains a version-control metadata component (`.git`/`.hg`/`.svn`, including `.GIT/` and `.git./` variants): extracting into an existing repository can plant executable hooks or rewrite repo config (e.g. `core.fsmonitor` in `.git/config`), so later git/hg commands may run code from the archive. Warn by default (a deliberate full-repo restore is legitimate); `strict`/`agent`/`release` escalate to high and block. `.gitignore`/`.gitmodules`/`.github/` are not flagged. |
-| `AUTORUN_CONFIG`          | warn     | An entry is auto-run configuration that executes by itself once extracted into place: `.vscode/tasks.json` (folder-open tasks), `.devcontainer/` lifecycle commands, `.config/autostart/*.desktop`, `LaunchAgents`/`LaunchDaemons` plists, `systemd/user/` units, the Windows Startup folder, `cron.d`-style jobs, shell startup files (`.bashrc`/`.zshrc`/…), fish startup config, `.envrc`, PowerShell `*_profile.ps1`, Python startup hooks (`sitecustomize.py`/`usercustomize.py`, and `site-packages`/`dist-packages` `*.pth` files whose `import` lines run at interpreter startup; a `.pth` elsewhere is inert and not flagged), editor startup config (`.vimrc`/`_vimrc`, `nvim/init.lua`/`init.vim`, `.emacs`/`.emacs.d/init.el`, `.atom/init.js`, plugin scripts under `.vim/plugin/` and `nvim/plugin/`; a bare `vimrc`, a plugin repo's root `plugin/*.vim` and `.config/nvim/lua/*` are not flagged), session/terminal startup config (`.xprofile`/`.xsession`/`.xinitrc` at graphical login or `startx`, `.tmux.conf` and `tmux/tmux.conf` `run-shell`, `.screenrc` `exec`; a bare `tmux.conf`/`screenrc` and `.Xresources`/`.Xdefaults` are not flagged), debugger/REPL startup config (`.gdbinit`/`.config/gdb/gdbinit`/`.lldbinit` run when the debugger starts; `.irbrc`/`.pryrc`, `.Rprofile`, `.julia/config/startup.jl`, `.octaverc`, `MATLAB/startup.m` and `.ipython/profile_*/startup/*.py` / `ipython_config.py` run at interpreter/REPL startup; a bare `gdbinit`/`startup.jl` and `.ipython/startup` without a `profile_*` layer are not flagged). Warn by default (a dotfiles/home backup is legitimate); `strict`/`agent`/`release` escalate to high and block. `.vscode/settings.json`/`launch.json`, `.github/workflows/*`, `Makefile`/`package.json` are not flagged. |
+| `AUTORUN_CONFIG`          | warn     | An entry is auto-run configuration that executes by itself once extracted into place: `.vscode/tasks.json` (folder-open tasks), `.devcontainer/` lifecycle commands, `.config/autostart/*.desktop`, `LaunchAgents`/`LaunchDaemons` plists, `systemd/user/` units, the Windows Startup folder, `cron.d`-style jobs, shell startup files (`.bashrc`/`.zshrc`/…), fish startup config, `.envrc`, PowerShell `*_profile.ps1`, Python startup hooks (`sitecustomize.py`/`usercustomize.py`, and `site-packages`/`dist-packages` `*.pth` files whose `import` lines run at interpreter startup; a `.pth` elsewhere is inert and not flagged), editor startup config (`.vimrc`/`_vimrc`, `nvim/init.lua`/`init.vim`, `.emacs`/`.emacs.d/init.el`, `.atom/init.js`, plugin scripts under `.vim/plugin/` and `nvim/plugin/`; a bare `vimrc`, a plugin repo's root `plugin/*.vim` and `.config/nvim/lua/*` are not flagged), session/terminal startup config (`.xprofile`/`.xsession`/`.xinitrc` at graphical login or `startx`, `.tmux.conf` and `tmux/tmux.conf` `run-shell`, `.screenrc` `exec`; a bare `tmux.conf`/`screenrc` and `.Xresources`/`.Xdefaults` are not flagged), debugger/REPL startup config (`.gdbinit`/`.config/gdb/gdbinit`/`.lldbinit` run when the debugger starts; `.irbrc`/`.pryrc`, `.Rprofile`, `.julia/config/startup.jl`, `.octaverc`, `MATLAB/startup.m` and `.ipython/profile_*/startup/*.py` / `ipython_config.py` run at interpreter/REPL startup; a bare `gdbinit`/`startup.jl` and `.ipython/startup` without a `profile_*` layer are not flagged), window-manager/desktop-session startup config (sway/i3 `config` and `hypr/hyprland.conf` can `exec`/`exec-once` at login; `bspwm/bspwmrc`, `awesome/rc.lua`, `qtile/config.py`, `xmonad/xmonad.hs`, `openbox/autostart`, `.fluxbox/startup` and `herbstluftwm/autostart` are startup scripts run at login, and `.xsessionrc` is sourced at graphical login; a bare `config`, `i3status/config`, `hypr/hyprpaper.conf`, `openbox/rc.xml` and `.fluxbox/init` are not flagged). Warn by default (a dotfiles/home backup is legitimate); `strict`/`agent`/`release` escalate to high and block. `.vscode/settings.json`/`launch.json`, `.github/workflows/*`, `Makefile`/`package.json` are not flagged. |
 | `CREDENTIAL_PLANT`        | warn     | An entry is an SSH access-planting file: `authorized_keys`/`authorized_keys2` (in `~/.ssh` it lets the matching private-key holder log in), `.ssh/config` (`ProxyCommand` runs on every ssh), `.ssh/rc` (runs on SSH login), `.ssh/environment`, `.ssh/known_hosts` (can pin trust in an impersonating server). Warn by default (a home backup is legitimate); `strict`/`agent`/`release` escalate to high and block. Key files themselves (`id_ed25519`, `id_rsa.pub`) are not flagged. |
 | `AGENT_CONFIG_PLANT`      | warn     | An entry is AI agent tool config that defines commands the tool will launch: `.mcp.json` (project-level MCP server definitions), `.claude/settings.json`/`settings.local.json` (hooks + permission allow rules), `.cursor/mcp.json`, `.vscode/mcp.json`, `.codex/config.toml` (`mcp_servers`), `.gemini/settings.json` (`mcpServers`/hooks). Extracted into a project/home directory, commands from the archive may run when the project is opened with the agent (some tools ask for approval before starting an MCP server). Warn by default (a project/dotfiles backup is legitimate); `strict`/`agent`/`release` escalate to high and block. Plain instruction text (`CLAUDE.md`/`AGENTS.md`/`.cursor/rules/*`) is not flagged. |
 | `TOOL_CONFIG_PLANT`       | warn     | An entry is developer-tool config that names a command the tool will run later, or redirects dependency/credential sources: `.gitconfig`/`.config/git/config` (`core.fsmonitor`/`core.pager`/`core.sshCommand`/`credential.helper`/`!` aliases), `.aws/config` (`credential_process`), `.docker/config.json` (`credsStore`/`credHelpers`), `.kube/config` (exec credential plugin), `.cargo/config.toml` (`build.rustc-wrapper`/credential provider/source replacement), `.yarnrc.yml`/`.yarnrc` (`yarnPath`), `.npmrc` (`script-shell`/registry redirect), `.gradle/init.gradle(.kts)` (runs on every Gradle invocation), `.terraformrc` (`credentials_helper`), `.gnupg/gpg-agent.conf` (`pinentry-program`). Extracted into a home/project directory, the next run of that tool may execute a command from the archive. Warn by default (a dotfiles/project backup is legitimate); `strict`/`agent`/`release` escalate to high and block. Plain credential stores (`.aws/credentials`/`.git-credentials`/`.netrc`) are not flagged. |
