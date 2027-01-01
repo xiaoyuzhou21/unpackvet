@@ -1060,6 +1060,19 @@ fn autorun_config_warns_and_escalates() {
         ".vim/plugin/evil.vim",
         ".config/nvim/plugin/evil.lua",
         "home/user/.VIMRC.",
+        ".xprofile",
+        "home/user/.xsession",
+        ".xinitrc",
+        ".tmux.conf",
+        ".config/tmux/tmux.conf",
+        "home/user/.screenrc",
+        ".bash_logout",
+        ".zlogout",
+        ".kshrc",
+        ".cshrc",
+        ".tcshrc",
+        ".login",
+        ".logout",
     ];
     for name in flagged {
         let bytes = build_zip(&[z(name, b"x")]);
@@ -1111,6 +1124,11 @@ fn autorun_config_warns_and_escalates() {
         "init.lua",
         ".emacs.d/elpa/pkg/pkg.el",
         ".vim/colors/evil.vim",
+        "tmux.conf",
+        "screenrc",
+        ".Xresources",
+        ".Xdefaults",
+        "docs/.tmux.conf.txt",
         "src/main.rs",
     ];
     for name in clean {

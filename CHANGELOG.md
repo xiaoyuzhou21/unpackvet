@@ -10,6 +10,26 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.11] — 2027-01-01
+
+### Added
+
+- **`AUTORUN_CONFIG` now covers session/terminal startup
+  config**: `.xprofile` / `.xsession` (sourced by the graphical
+  session at login) and `.xinitrc` (run by `startx`) execute
+  arbitrary commands at login; `.tmux.conf` and the XDG location
+  `tmux/tmux.conf` can `run-shell` when tmux starts, and
+  `.screenrc` can `exec` when screen starts. The shell startup
+  list is also completed with `.bash_logout` / `.zlogout`,
+  `.kshrc`, `.cshrc` / `.tcshrc` and `.login` / `.logout`. Only
+  names that are auto-loaded count: a bare `tmux.conf` /
+  `screenrc`, and `.Xresources` / `.Xdefaults` (resource
+  settings, no command execution) are not flagged. Same
+  contract as the rest of `AUTORUN_CONFIG`: warn by default (a
+  dotfiles backup is legitimate), `strict`/`agent`/`release`
+  escalate to high and block, in `extract` too. Demo page
+  mirrors the check.
+
 ## [0.5.10] — 2027-01-01
 
 ### Added

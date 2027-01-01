@@ -4149,6 +4149,13 @@ fn autorun_config_kind(name: &str) -> Option<(&'static str, &'static str)> {
             | ".zprofile"
             | ".zlogin"
             | ".profile"
+            | ".bash_logout"
+            | ".zlogout"
+            | ".kshrc"
+            | ".cshrc"
+            | ".tcshrc"
+            | ".login"
+            | ".logout"
     ) {
         return Some((
             "shell 启动文件（.bashrc/.zshrc 等，解压进家目录后每次开终端自动执行）",
@@ -4199,6 +4206,23 @@ fn autorun_config_kind(name: &str) -> Option<(&'static str, &'static str)> {
         return Some((
             "编辑器启动配置（.vimrc/.config/nvim/init.lua/.emacs.d/init.el 等，或 .vim/plugin、nvim/plugin 里的插件脚本；落到家目录/配置目录后打开编辑器就自动执行，可调用任意命令）",
             "editor startup config (.vimrc, .config/nvim/init.lua, .emacs.d/init.el, or plugin scripts under .vim/plugin / nvim/plugin; once in a home/config directory it runs automatically when the editor opens and can call arbitrary commands)",
+        ));
+    }
+    // 会话与终端复用器启动配置：.xprofile/.xsession 在图形
+    // 登录时被会话脚本 source 执行，.xinitrc 被 startx 执行；
+    // .tmux.conf（及 XDG 位置 tmux/tmux.conf）的 run-shell/
+    // if-shell 在 tmux 启动加载配置时执行，.screenrc 的 exec/
+    // backtick 在 screen 启动时执行。只认会被自动加载的名字：
+    // 裸 tmux.conf/screenrc、.Xresources/.Xdefaults（只是资源
+    // 设置、不执行命令）不报。
+    if matches!(base, ".xprofile" | ".xsession" | ".xinitrc")
+        || base == ".tmux.conf"
+        || (parent == Some("tmux") && base == "tmux.conf")
+        || base == ".screenrc"
+    {
+        return Some((
+            "会话/终端启动配置（.xprofile/.xsession/.xinitrc 登录或 startx 时执行；.tmux.conf/tmux/tmux.conf 的 run-shell、.screenrc 的 exec 在终端复用器启动时执行，可调用任意命令）",
+            "session/terminal startup config (.xprofile/.xsession/.xinitrc run at graphical login or startx; run-shell in .tmux.conf / tmux/tmux.conf and exec in .screenrc run when the terminal multiplexer starts, and can call arbitrary commands)",
         ));
     }
     None
