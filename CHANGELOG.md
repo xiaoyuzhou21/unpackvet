@@ -10,6 +10,25 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.15] — 2027-01-02
+
+### Added
+
+- **`AUTORUN_CONFIG` now covers browser native-messaging host
+  manifests**: `.json` files under `NativeMessagingHosts/`
+  (Chrome/Chromium/Brave/Edge) and `native-messaging-hosts/`
+  (Firefox) name, in their `path` field, a local program the
+  browser launches automatically when an extension connects.
+  Only those browser-scanned directories count: an extension's
+  own `manifest.json` elsewhere and non-JSON files in those
+  directories are not flagged. On Windows the manifest
+  location comes from the registry and can be any path, so it
+  cannot be recognised by path and is not claimed as covered.
+  Same contract as the rest of `AUTORUN_CONFIG`: warn by
+  default (a home backup is legitimate),
+  `strict`/`agent`/`release` escalate to high and block, in
+  `extract` too. Demo page mirrors the check.
+
 ## [0.5.14] — 2027-01-02
 
 ### Added

@@ -1107,6 +1107,10 @@ fn autorun_config_warns_and_escalates() {
         ".jupyter/jupyter_server_config.py",
         "home/user/.jupyter/jupyter_notebook_config.py",
         ".jupyter/jupyter_lab_config.py",
+        ".config/google-chrome/NativeMessagingHosts/com.example.host.json",
+        "home/user/.mozilla/native-messaging-hosts/com.example.host.json",
+        "Library/Application Support/Mozilla/NativeMessagingHosts/host.json",
+        ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts/host.json",
     ];
     for name in flagged {
         let bytes = build_zip(&[z(name, b"x")]);
@@ -1184,6 +1188,9 @@ fn autorun_config_warns_and_escalates() {
         ".pgpass",
         "docs/.psqlrc.txt",
         ".mongorc.txt",
+        "extension/manifest.json",
+        "NativeMessagingHosts/README.txt",
+        "native-messaging-hosts/host.json.bak",
         "src/main.rs",
     ];
     for name in clean {

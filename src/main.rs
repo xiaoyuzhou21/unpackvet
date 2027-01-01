@@ -4309,6 +4309,24 @@ fn autorun_config_kind(name: &str) -> Option<(&'static str, &'static str)> {
             "database-client/Jupyter startup config (\\! in .psqlrc, .shell in .sqliterc/.duckdbrc and the JavaScript in .mongorc.js/.mongoshrc.js run automatically when the client starts; .jupyter/jupyter_*_config.py is Python executed when the Jupyter server starts, and can call arbitrary commands)",
         ));
     }
+    // 浏览器 native messaging host 清单：Chrome/Chromium/Brave/
+    // Edge 在 NativeMessagingHosts 目录、Firefox 在
+    // native-messaging-hosts 目录放 JSON 清单，清单里的 path
+    // 指定一个本机程序，扩展一连接浏览器就自动启动它——不用
+    // 用户手动运行。只认这两个会被浏览器扫描的目录名下的
+    // .json：别处的 manifest.json、目录里的非 JSON 文件不报。
+    // Windows 上清单位置由注册表指向、任意路径都可能，靠路径
+    // 认不出来，不假装覆盖。
+    if matches!(
+        parent,
+        Some("nativemessaginghosts" | "native-messaging-hosts")
+    ) && base.ends_with(".json")
+    {
+        return Some((
+            "浏览器 native messaging host 清单（NativeMessagingHosts/native-messaging-hosts 里的 .json，清单的 path 指定一个本机程序，浏览器扩展一连接就自动启动它，可调用任意命令）",
+            "browser native-messaging host manifest (.json under NativeMessagingHosts/native-messaging-hosts; its path names a local program the browser launches automatically when an extension connects, and can call arbitrary commands)",
+        ));
+    }
     None
 }
 
