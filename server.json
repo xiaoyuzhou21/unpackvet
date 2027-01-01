@@ -3,7 +3,7 @@
   "name": "io.github.xiaoyuzhou21/unpackvet",
   "title": "unpackvet",
   "description": "Read-only archive preflight before extraction: path traversal, zip bombs, disguised extensions, legacy-encoding mojibake. Never extracts.",
-  "version": "0.5.11",
+  "version": "0.5.12",
   "repository": {
     "url": "https://github.com/xiaoyuzhou21/unpackvet",
     "source": "github",
@@ -13,7 +13,7 @@
     {
       "registryType": "cargo",
       "identifier": "unpackvet",
-      "version": "0.5.11",
+      "version": "0.5.12",
       "transport": { "type": "stdio" },
       "packageArguments": [
         { "type": "positional", "value": "mcp" }

@@ -1073,6 +1073,19 @@ fn autorun_config_warns_and_escalates() {
         ".tcshrc",
         ".login",
         ".logout",
+        ".gdbinit",
+        "home/user/.config/gdb/gdbinit",
+        ".lldbinit",
+        ".irbrc",
+        ".pryrc",
+        "home/user/.Rprofile",
+        ".julia/config/startup.jl",
+        ".octaverc",
+        "Documents/MATLAB/startup.m",
+        ".ipython/profile_default/startup/evil.py",
+        ".ipython/profile_work/ipython_config.py",
+        ".radare2rc",
+        ".rizinrc",
     ];
     for name in flagged {
         let bytes = build_zip(&[z(name, b"x")]);
@@ -1129,6 +1142,15 @@ fn autorun_config_warns_and_escalates() {
         ".Xresources",
         ".Xdefaults",
         "docs/.tmux.conf.txt",
+        "gdbinit",
+        "docs/.gdbinit.txt",
+        "startup.jl",
+        ".julia/startup.jl",
+        ".ipython/startup/evil.py",
+        ".ipython/profile_default/startup/readme.txt",
+        ".Rhistory",
+        ".irb_history",
+        "src/startup.m",
         "src/main.rs",
     ];
     for name in clean {

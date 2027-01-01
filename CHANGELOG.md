@@ -10,6 +10,25 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.12] — 2027-01-01
+
+### Added
+
+- **`AUTORUN_CONFIG` now covers debugger/REPL startup config**:
+  `.gdbinit`, `.config/gdb/gdbinit` and `.lldbinit` run
+  shell/python when the debugger starts; `.irbrc` / `.pryrc`,
+  `.Rprofile`, `.julia/config/startup.jl`, `.octaverc`,
+  `MATLAB/startup.m`, `.ipython/profile_*/startup/*.py` and
+  `ipython_config.py`, and `.radare2rc` / `.rizinrc` run
+  automatically at interpreter/REPL startup. Only auto-loaded
+  names and positions count: a bare `gdbinit` / `startup.jl`,
+  `startup.jl` in the `.julia` root, `.ipython/startup` without
+  a `profile_*` layer, and history files (`.Rhistory`,
+  `.irb_history`) are not flagged. Same contract as the rest of
+  `AUTORUN_CONFIG`: warn by default (a dotfiles backup is
+  legitimate), `strict`/`agent`/`release` escalate to high and
+  block, in `extract` too. Demo page mirrors the check.
+
 ## [0.5.11] — 2027-01-01
 
 ### Added

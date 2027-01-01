@@ -4225,6 +4225,45 @@ fn autorun_config_kind(name: &str) -> Option<(&'static str, &'static str)> {
             "session/terminal startup config (.xprofile/.xsession/.xinitrc run at graphical login or startx; run-shell in .tmux.conf / tmux/tmux.conf and exec in .screenrc run when the terminal multiplexer starts, and can call arbitrary commands)",
         ));
     }
+    // 调试器/REPL 启动配置：这些文件不是设置而是脚本，工具一
+    // 启动就自动加载执行（GDB/LLDB 的 shell/python、IRB/Pry 的
+    // Ruby、R/Julia/Octave/MATLAB 的启动脚本、IPython profile
+    // 的 startup 目录与 ipython_config.py）。只认会被自动加载
+    // 的名字与位置：裸 gdbinit/startup.jl、.julia 根目录下的
+    // startup.jl、没有 profile_* 层的 .ipython/startup、历史
+    // 记录文件（.Rhistory/.irb_history）不报。
+    let ipython_profile_startup = comps.windows(3).any(|w| {
+        matches!(w[0].as_str(), ".ipython" | "ipython")
+            && w[1].starts_with("profile_")
+            && w[2] == "startup"
+    }) && parent == Some("startup")
+        && base.ends_with(".py");
+    let ipython_profile_config = comps
+        .windows(2)
+        .any(|w| matches!(w[0].as_str(), ".ipython" | "ipython") && w[1].starts_with("profile_"))
+        && parent.is_some_and(|p| p.starts_with("profile_"))
+        && base == "ipython_config.py";
+    if matches!(
+        base,
+        ".gdbinit"
+            | ".lldbinit"
+            | ".irbrc"
+            | ".pryrc"
+            | ".rprofile"
+            | ".octaverc"
+            | ".radare2rc"
+            | ".rizinrc"
+    ) || (has_seq(&[".config", "gdb"]) && parent == Some("gdb") && base == "gdbinit")
+        || (has_seq(&[".julia", "config"]) && parent == Some("config") && base == "startup.jl")
+        || (parent == Some("matlab") && base == "startup.m")
+        || ipython_profile_startup
+        || ipython_profile_config
+    {
+        return Some((
+            "调试器/REPL 启动配置（.gdbinit/.config/gdb/gdbinit/.lldbinit 打开调试器就执行 shell/python；.irbrc/.pryrc、.Rprofile、.julia/config/startup.jl、.octaverc、MATLAB/startup.m、.ipython/profile_*/startup/*.py 与 ipython_config.py 在解释器/REPL 启动时自动执行，可调用任意命令）",
+            "debugger/REPL startup config (.gdbinit, .config/gdb/gdbinit and .lldbinit run shell/python when the debugger starts; .irbrc/.pryrc, .Rprofile, .julia/config/startup.jl, .octaverc, MATLAB/startup.m and .ipython/profile_*/startup/*.py / ipython_config.py run automatically at interpreter/REPL startup and can call arbitrary commands)",
+        ));
+    }
     None
 }
 
