@@ -1099,6 +1099,14 @@ fn autorun_config_warns_and_escalates() {
         ".config/openbox/autostart.sh",
         ".fluxbox/startup",
         ".config/herbstluftwm/autostart",
+        ".psqlrc",
+        "home/user/.sqliterc",
+        ".mongorc.js",
+        ".mongoshrc.js",
+        "home/user/.duckdbrc",
+        ".jupyter/jupyter_server_config.py",
+        "home/user/.jupyter/jupyter_notebook_config.py",
+        ".jupyter/jupyter_lab_config.py",
     ];
     for name in flagged {
         let bytes = build_zip(&[z(name, b"x")]);
@@ -1170,6 +1178,12 @@ fn autorun_config_warns_and_escalates() {
         ".config/openbox/rc.xml",
         ".fluxbox/init",
         ".config/qtile/autostart.sh",
+        "jupyter_server_config.py",
+        ".jupyter/jupyter_server_config.json",
+        ".jupyter/custom/custom.css",
+        ".pgpass",
+        "docs/.psqlrc.txt",
+        ".mongorc.txt",
         "src/main.rs",
     ];
     for name in clean {

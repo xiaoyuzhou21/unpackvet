@@ -4290,6 +4290,25 @@ fn autorun_config_kind(name: &str) -> Option<(&'static str, &'static str)> {
             "window-manager/desktop-session startup config (sway/i3 config and hypr/hyprland.conf can exec/exec-once commands at login; bspwm/bspwmrc, awesome/rc.lua, qtile/config.py, xmonad/xmonad.hs, openbox/autostart, .fluxbox/startup and herbstluftwm/autostart are startup scripts that run automatically at login; .xsessionrc is sourced at graphical login, and can call arbitrary commands)",
         ));
     }
+    // 数据库客户端/Jupyter 启动配置：这些文件不是设置而是
+    // 脚本，客户端一启动就自动加载执行（psql 的 \!、sqlite3/
+    // DuckDB 的 .shell、mongo/mongosh 的 JS），Jupyter 的
+    // jupyter_*_config.py 是服务启动时执行的 Python。只认会
+    // 被自动加载的名字与位置：裸 jupyter_server_config.py
+    // （不在 .jupyter 里）、jupyter_*_config.json（纯设置）、
+    // .pgpass（纯凭据存储）不报。
+    if matches!(
+        base,
+        ".psqlrc" | ".sqliterc" | ".mongorc.js" | ".mongoshrc.js" | ".duckdbrc"
+    ) || (parent == Some(".jupyter")
+        && base.starts_with("jupyter_")
+        && base.ends_with("_config.py"))
+    {
+        return Some((
+            "数据库客户端/Jupyter 启动配置（.psqlrc 的 \\!、.sqliterc/.duckdbrc 的 .shell、.mongorc.js/.mongoshrc.js 的 JS 在客户端启动时自动执行；.jupyter/jupyter_*_config.py 是 Jupyter 服务启动时执行的 Python，可调用任意命令）",
+            "database-client/Jupyter startup config (\\! in .psqlrc, .shell in .sqliterc/.duckdbrc and the JavaScript in .mongorc.js/.mongoshrc.js run automatically when the client starts; .jupyter/jupyter_*_config.py is Python executed when the Jupyter server starts, and can call arbitrary commands)",
+        ));
+    }
     None
 }
 

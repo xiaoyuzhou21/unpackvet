@@ -10,6 +10,24 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.14] — 2027-01-02
+
+### Added
+
+- **`AUTORUN_CONFIG` now covers database-client/Jupyter startup
+  config**: `\!` in `.psqlrc`, `.shell` in `.sqliterc` /
+  `.duckdbrc` and the JavaScript in `.mongorc.js` /
+  `.mongoshrc.js` run automatically when the client starts;
+  `.jupyter/jupyter_*_config.py` is Python executed when the
+  Jupyter server starts. Only auto-loaded names and positions
+  count: a bare `jupyter_server_config.py` (not under
+  `.jupyter`), `jupyter_*_config.json` (plain settings) and
+  `.pgpass` (a plain credential store) are not flagged. Same
+  contract as the rest of `AUTORUN_CONFIG`: warn by default (a
+  dotfiles backup is legitimate), `strict`/`agent`/`release`
+  escalate to high and block, in `extract` too. Demo page
+  mirrors the check.
+
 ## [0.5.13] — 2027-01-01
 
 ### Added
