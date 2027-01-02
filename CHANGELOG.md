@@ -10,6 +10,42 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.18] — 2027-01-02
+
+### Added
+
+- **`AUTORUN_CONFIG` now covers system maintenance/auth
+  hooks**: `apt.conf.d` DPkg hooks and `pacman`/`libalpm`
+  hook `Exec` (package transactions), `grub.d` scripts
+  (run by `grub-mkconfig`), dot-free names under
+  `kernel/postinst.d` and friends (run-parts at kernel
+  install), `initramfs-tools` hooks/scripts (generating /
+  booting the initramfs), `letsencrypt` renewal-hooks
+  (certificate renewal), dhclient hooks (sourced),
+  dot-free names under `ppp/ip-up.d` etc. (run-parts),
+  `libvirt` hooks (VM events), `polkit-1/rules.d`
+  JavaScript (executed by polkitd), `pam.d` (`pam_exec.so`
+  at authentication), `sudoers.d` (grants sudo rights),
+  `modprobe.d` `install` directives and `modules-load.d`
+  (kernel modules), `ld.so.preload` (injects a shared
+  library into every dynamically linked program),
+  `ld.so.conf.d` (library search path), `systemd/system`
+  units and `system-generators`/`user-generators`
+  (boot/login), `xdg/autostart` desktop entries,
+  `etc/anacrontab`, and `etc/profile` plus other system
+  shell startup files — mostly as root once in place.
+  Only the auto-loaded names and locations count:
+  `hooks/*.hook` without the `pacman.d`/`libalpm` layer,
+  `rules.d/*.rules` without the `polkit-1` layer,
+  `hooks/qemu` without the `libvirt` layer, dotted names
+  in `kernel/postinst.d` and `sudoers.d` (run-parts/sudo
+  skip them), non-`.conf` files in `modprobe.d`, and a
+  bare `profile`/`anacrontab` are not flagged. Same
+  contract as the rest of `AUTORUN_CONFIG`: warn by
+  default (a system backup is legitimate),
+  `strict`/`agent`/`release` escalate to high and block,
+  in `extract` too. Demo page mirrors the check.
+
 ## [0.5.17] — 2027-01-02
 
 ### Added

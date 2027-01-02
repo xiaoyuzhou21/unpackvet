@@ -4383,6 +4383,113 @@ fn autorun_config_kind(name: &str) -> Option<(&'static str, &'static str)> {
             "system event-hook script (profile.d/*.sh is sourced at login; postrotate/prerotate in logrotate.d/* and etc/logrotate.conf run at log rotation; RUN+= in udev/rules.d/*.rules runs on device events; Exec= in dbus-1/services/*.service launches on D-Bus activation; NetworkManager/dispatcher.d/* runs on network changes; dot-free script names under network/if-up.d etc. run via run-parts when an interface goes up/down, mostly as root)",
         ));
     }
+    // 系统维护与认证钩子：包管理器事务、引导配置生成、内核
+    // 安装、initramfs 生成、证书续期、DHCP/PPP 拨号、虚拟化
+    // 事件、认证与授权、内核模块加载、动态链接器都会自动
+    // 读取这些位置并执行其中命令或授予权限，多以 root
+    // 身份——apt.conf.d 的 DPkg::Pre-Invoke/Post-Invoke、
+    // pacman/libalpm hooks 的 Exec、grub.d 脚本被
+    // grub-mkconfig 执行、kernel/postinst.d 等经 run-parts
+    // 在内核安装时执行、initramfs-tools 的 hooks/scripts
+    // 在生成/启动 initramfs 时执行、letsencrypt
+    // renewal-hooks 在续期时执行、dhclient hooks 被
+    // source、ppp/ip-up.d 等经 run-parts 执行、libvirt
+    // hooks 在虚拟机事件时执行、polkit-1/rules.d 的 JS
+    // 被 polkitd 执行、pam.d 的 pam_exec.so 在认证时
+    // 执行、sudoers.d 授予 sudo 权限、modprobe.d 的
+    // install 指令与 modules-load.d 加载内核模块、
+    // ld.so.preload 把共享库注入每个动态链接程序、
+    // ld.so.conf.d 改道库搜索路径、systemd/system 单元
+    // 与 system-generators/user-generators 在开机/登录时
+    // 运行、xdg/autostart 桌面自启动、etc/anacrontab
+    // 定时执行、etc/profile 等系统 shell 启动文件在每个
+    // 登录 shell 执行。只认会被自动加载的名字与位置：
+    // 没有 pacman.d/libalpm 层的 hooks/*.hook、没有
+    // polkit-1 层的 rules.d/*.rules、没有 libvirt 层的
+    // hooks/qemu、kernel/postinst.d 里带点的名字
+    // （run-parts 跳过）、sudoers.d 里带点的名字（sudo
+    // 跳过）、modprobe.d 非 .conf、裸 profile/anacrontab
+    // 不报。系统备份带这些是正当用途，warn 不硬拒
+    // （strict/agent/release 升 high）。
+    let kernel_hook = match parent {
+        Some(
+            p @ ("postinst.d" | "postrm.d" | "preinst.d" | "prerm.d" | "header_postinst.d"
+            | "header_postrm.d"),
+        ) => has_seq(&["kernel", p]) && !base.contains('.'),
+        _ => false,
+    };
+    let renewal_hook = comps.windows(3).any(|w| {
+        w[0] == "letsencrypt"
+            && w[1] == "renewal-hooks"
+            && matches!(w[2].as_str(), "pre" | "post" | "deploy")
+            && parent == Some(w[2].as_str())
+    });
+    let initramfs_script = comps
+        .windows(3)
+        .any(|w| w[0] == "initramfs-tools" && w[1] == "scripts" && parent == Some(w[2].as_str()));
+    if parent == Some("apt.conf.d")
+        || (parent == Some("apt") && base == "apt.conf")
+        || (parent == Some("hooks")
+            && base.ends_with(".hook")
+            && (has_seq(&["pacman.d", "hooks"]) || has_seq(&["libalpm", "hooks"])))
+        || parent == Some("grub.d")
+        || kernel_hook
+        || (has_seq(&["initramfs-tools", "hooks"]) && parent == Some("hooks"))
+        || initramfs_script
+        || renewal_hook
+        || matches!(
+            parent,
+            Some("dhclient-enter-hooks.d" | "dhclient-exit-hooks.d")
+        )
+        || (matches!(
+            parent,
+            Some("ip-up.d" | "ip-down.d" | "ipv6-up.d" | "ipv6-down.d")
+        ) && has_seq(&["ppp", parent.unwrap_or_default()])
+            && !base.contains('.'))
+        || (parent == Some("hooks")
+            && has_seq(&["libvirt", "hooks"])
+            && matches!(base, "qemu" | "network" | "lxc" | "libxl"))
+        || (has_seq(&["polkit-1", "rules.d"])
+            && parent == Some("rules.d")
+            && base.ends_with(".rules"))
+        || parent == Some("pam.d")
+        || (parent == Some("etc") && base == "sudoers")
+        || (parent == Some("sudoers.d") && !base.contains('.') && !base.ends_with('~'))
+        || (matches!(parent, Some("modprobe.d" | "modules-load.d")) && base.ends_with(".conf"))
+        || base == "ld.so.preload"
+        || (parent == Some("ld.so.conf.d") && base.ends_with(".conf"))
+        || (parent == Some("etc") && base == "ld.so.conf")
+        || (has_seq(&["systemd", "system"])
+            && parent == Some("system")
+            && matches!(
+                base.rsplit('.').next(),
+                Some("service" | "timer" | "socket" | "path" | "mount" | "automount")
+            ))
+        || matches!(parent, Some("system-generators" | "user-generators"))
+        || (has_seq(&["xdg", "autostart"])
+            && parent == Some("autostart")
+            && base.ends_with(".desktop"))
+        || (parent == Some("etc") && base == "anacrontab")
+        || (parent == Some("etc")
+            && matches!(
+                base,
+                "profile"
+                    | "bash.bashrc"
+                    | "bashrc"
+                    | "zshrc"
+                    | "zshenv"
+                    | "zprofile"
+                    | "zlogin"
+                    | "csh.cshrc"
+                    | "csh.login"
+            ))
+        || (parent == Some("zsh") && matches!(base, "zshrc" | "zshenv" | "zprofile" | "zlogin"))
+    {
+        return Some((
+            "系统维护与认证钩子（apt.conf.d 的 DPkg 钩子、pacman/libalpm hooks 的 Exec 在包事务时执行；grub.d 脚本被 grub-mkconfig 执行；kernel/postinst.d 等在内核安装时经 run-parts 执行；initramfs-tools 的 hooks/scripts 在生成/启动 initramfs 时执行；letsencrypt renewal-hooks 在证书续期时执行；dhclient hooks 被 source、ppp/ip-up.d 等经 run-parts 执行；libvirt hooks 在虚拟机事件时执行；polkit-1/rules.d 的 JS 被 polkitd 执行；pam.d 的 pam_exec.so 在认证时执行；sudoers.d 授予 sudo 权限；modprobe.d 的 install 指令与 modules-load.d 加载内核模块；ld.so.preload 把共享库注入每个动态链接程序、ld.so.conf.d 改道库搜索路径；systemd/system 单元与 generators 在开机/登录时运行；xdg/autostart 桌面自启动；etc/anacrontab 定时执行；etc/profile 等系统 shell 启动文件在每个登录 shell 执行，多以 root 身份）",
+            "system maintenance/auth hook (DPkg hooks in apt.conf.d and Exec in pacman/libalpm hooks run during package transactions; grub.d scripts are run by grub-mkconfig; kernel/postinst.d etc. run via run-parts at kernel install; initramfs-tools hooks/scripts run when generating/booting the initramfs; letsencrypt renewal-hooks run at certificate renewal; dhclient hooks are sourced and ppp/ip-up.d etc. run via run-parts; libvirt hooks run on VM events; polkit-1/rules.d JavaScript is executed by polkitd; pam_exec.so in pam.d runs at authentication; sudoers.d grants sudo rights; install directives in modprobe.d and modules-load.d load kernel modules; ld.so.preload injects a shared library into every dynamically linked program and ld.so.conf.d redirects the library search path; systemd/system units and generators run at boot/login; xdg/autostart entries run at desktop login; etc/anacrontab runs on schedule; etc/profile and other system shell startup files run in every login shell, mostly as root)",
+        ));
+    }
     None
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "unpackvet"
-version = "0.5.17"
+version = "0.5.18"
 edition = "2021"
 license = "MIT"
 description = "Archive preflight checker and safe extractor: vet ZIP/TAR/tar.gz/tar.bz2 before extraction, optional ClamAV/YARA content scan, extract under strict limits"
