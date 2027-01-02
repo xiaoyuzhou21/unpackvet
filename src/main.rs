@@ -4124,6 +4124,7 @@ fn autorun_config_kind(name: &str) -> Option<(&'static str, &'static str)> {
             "cron.d" | "cron.daily" | "cron.hourly" | "cron.weekly" | "cron.monthly"
         )
     }) || (has_seq(&["spool", "cron"]) && base == "crontab")
+        || (parent == Some("etc") && base == "crontab")
     {
         return Some((
             "cron 定时任务（cron.d/cron.daily 等，按计划自动执行）",
@@ -4344,6 +4345,42 @@ fn autorun_config_kind(name: &str) -> Option<(&'static str, &'static str)> {
         return Some((
             "Web 服务器目录级配置（.htaccess/.user.ini/web.config，解压进站点目录后服务器下一次请求就自动读取：可把文件映射到 CGI/PHP 处理器或 handlers/modules，或用 auto_prepend_file 让每个请求先执行包里带来的代码；实际生效取决于服务器的 AllowOverride/功能委派设置）",
             "web-server per-directory config (.htaccess/.user.ini/web.config; extracted into a site directory the server reads it automatically on the next request: it can map files to a CGI/PHP handler or handlers/modules, or use auto_prepend_file to run code from this archive before every request; whether it takes effect depends on the server's AllowOverride/feature-delegation settings)",
+        ));
+    }
+    // 系统事件钩子脚本目录：这些目录里的文件不是给人手动运行
+    // 的，系统在登录/轮转日志/设备事件/D-Bus 激活/网络变化时
+    // 自动执行，多以 root 身份——profile.d/*.sh 被 /etc/profile
+    // 在登录时 source，logrotate.d/*（及 etc/logrotate.conf）
+    // 的 postrotate/prerotate 脚本在日志轮转时执行，
+    // udev/rules.d/*.rules 的 RUN+= 在设备事件时执行，
+    // dbus-1/services/*.service 的 Exec= 在服务被激活时启动，
+    // NetworkManager/dispatcher.d/* 在网络状态变化时执行，
+    // network/if-*.d/* 在网卡 up/down 时经 run-parts 执行
+    // （run-parts 只跑名字不含点的脚本，故带点名字不报）。
+    // 只认会被自动加载的名字与位置：profile.d 里的非 .sh、
+    // 没有 udev 层的 rules.d/*.rules、没有 dbus-1 层的
+    // services/*.service、没有 NetworkManager 层的
+    // dispatcher.d/* 不报。系统备份带这些是正当用途，warn
+    // 不硬拒（strict/agent/release 升 high）。
+    if (parent == Some("profile.d") && base.ends_with(".sh"))
+        || parent == Some("logrotate.d")
+        || (parent == Some("etc") && base == "logrotate.conf")
+        || (has_seq(&["udev", "rules.d"]) && parent == Some("rules.d") && base.ends_with(".rules"))
+        || (has_seq(&["dbus-1", "services"])
+            && parent == Some("services")
+            && base.ends_with(".service"))
+        || (has_seq(&["dbus-1", "system-services"])
+            && parent == Some("system-services")
+            && base.ends_with(".service"))
+        || (has_seq(&["networkmanager", "dispatcher.d"]) && parent == Some("dispatcher.d"))
+        || (matches!(
+            parent,
+            Some("if-up.d" | "if-down.d" | "if-pre-up.d" | "if-post-down.d")
+        ) && !base.contains('.'))
+    {
+        return Some((
+            "系统事件钩子脚本（profile.d/*.sh 登录时被 source；logrotate.d/* 与 etc/logrotate.conf 的 postrotate/prerotate 在日志轮转时执行；udev/rules.d/*.rules 的 RUN+= 在设备事件时执行；dbus-1/services/*.service 的 Exec= 在 D-Bus 激活时启动；NetworkManager/dispatcher.d/* 在网络变化时执行；network/if-up.d 等目录里名字不含点的脚本在网卡 up/down 时经 run-parts 执行，多以 root 身份）",
+            "system event-hook script (profile.d/*.sh is sourced at login; postrotate/prerotate in logrotate.d/* and etc/logrotate.conf run at log rotation; RUN+= in udev/rules.d/*.rules runs on device events; Exec= in dbus-1/services/*.service launches on D-Bus activation; NetworkManager/dispatcher.d/* runs on network changes; dot-free script names under network/if-up.d etc. run via run-parts when an interface goes up/down, mostly as root)",
         ));
     }
     None

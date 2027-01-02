@@ -10,6 +10,31 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.17] — 2027-01-02
+
+### Added
+
+- **`AUTORUN_CONFIG` now covers system event-hook scripts**:
+  `profile.d/*.sh` (sourced at login), `logrotate.d/*` and
+  `etc/logrotate.conf` (postrotate/prerotate scripts at log
+  rotation), `udev/rules.d/*.rules` (`RUN+=` on device
+  events), `dbus-1/services/*.service` and
+  `dbus-1/system-services/*.service` (`Exec=` on D-Bus
+  activation), `NetworkManager/dispatcher.d/*` (on network
+  changes), dot-free script names under `network/if-up.d`,
+  `if-down.d`, `if-pre-up.d` and `if-post-down.d` (run-parts
+  on interface up/down), and `etc/crontab` — mostly executed
+  as root once extracted into place. Only the auto-loaded
+  names and locations count: non-`.sh` files in `profile.d`,
+  `rules.d/*.rules` without the `udev` layer,
+  `services/*.service` without the `dbus-1` layer,
+  `dispatcher.d/*` without the `NetworkManager` layer and
+  dotted names in `if-up.d` (run-parts skips them) are not
+  flagged. Same contract as the rest of `AUTORUN_CONFIG`:
+  warn by default (a system backup is legitimate),
+  `strict`/`agent`/`release` escalate to high and block, in
+  `extract` too. Demo page mirrors the check.
+
 ## [0.5.16] — 2027-01-02
 
 ### Added

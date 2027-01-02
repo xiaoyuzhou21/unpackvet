@@ -1117,6 +1117,18 @@ fn autorun_config_warns_and_escalates() {
         "site/sub/.user.ini",
         "web.config",
         "site/Web.Config",
+        "etc/profile.d/evil.sh",
+        "etc/logrotate.d/evil",
+        "etc/logrotate.conf",
+        "etc/udev/rules.d/99-evil.rules",
+        "usr/lib/udev/rules.d/99-evil.rules",
+        "usr/share/dbus-1/services/com.evil.service",
+        "home/user/.local/share/dbus-1/services/com.evil.service",
+        "usr/share/dbus-1/system-services/com.evil.service",
+        "etc/NetworkManager/dispatcher.d/evil",
+        "etc/network/if-up.d/evil",
+        "etc/network/if-pre-up.d/evil",
+        "etc/crontab",
     ];
     for name in flagged {
         let bytes = build_zip(&[z(name, b"x")]);
@@ -1202,6 +1214,15 @@ fn autorun_config_warns_and_escalates() {
         "docs/htaccess.txt",
         "web.config.bak",
         "nginx.conf",
+        "etc/profile.d/readme.txt",
+        "docs/profile.d/notes.md",
+        "rules.d/evil.rules",
+        "etc/udev/rules.d/readme.txt",
+        "share/dbus-1/services/readme.txt",
+        "services/com.evil.service",
+        "dispatcher.d/evil",
+        "etc/network/if-up.d/evil.sh",
+        "crontab",
         "src/main.rs",
     ];
     for name in clean {
