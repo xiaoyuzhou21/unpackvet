@@ -4327,6 +4327,25 @@ fn autorun_config_kind(name: &str) -> Option<(&'static str, &'static str)> {
             "browser native-messaging host manifest (.json under NativeMessagingHosts/native-messaging-hosts; its path names a local program the browser launches automatically when an extension connects, and can call arbitrary commands)",
         ));
     }
+    // Web 服务器目录级配置：.htaccess（Apache）、.user.ini
+    // （PHP CGI/FPM）、web.config（IIS）是服务器自动读取的
+    // 目录级配置，解压进站点目录后无需手动运行，下一次请求
+    // 就可能让服务器执行包里带来的代码（.htaccess 的
+    // AddHandler/SetHandler 把文件映射到 CGI/PHP 处理器、
+    // php_value auto_prepend_file；.user.ini 的
+    // auto_prepend_file 让每个 PHP 请求先执行指定文件；
+    // web.config 的 handlers/modules 把请求映射到可执行
+    // 程序或加载模块；实际生效取决于服务器的
+    // AllowOverride/功能委派设置）。只认这三个会被服务器
+    // 自动读取的精确名字：.htpasswd（纯凭据存储）、
+    // .htaccess.bak/web.config.bak（备份后缀）、nginx.conf
+    // （不会从站点目录自动加载）不报。
+    if matches!(base, ".htaccess" | ".user.ini" | "web.config") {
+        return Some((
+            "Web 服务器目录级配置（.htaccess/.user.ini/web.config，解压进站点目录后服务器下一次请求就自动读取：可把文件映射到 CGI/PHP 处理器或 handlers/modules，或用 auto_prepend_file 让每个请求先执行包里带来的代码；实际生效取决于服务器的 AllowOverride/功能委派设置）",
+            "web-server per-directory config (.htaccess/.user.ini/web.config; extracted into a site directory the server reads it automatically on the next request: it can map files to a CGI/PHP handler or handlers/modules, or use auto_prepend_file to run code from this archive before every request; whether it takes effect depends on the server's AllowOverride/feature-delegation settings)",
+        ));
+    }
     None
 }
 

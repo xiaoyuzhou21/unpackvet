@@ -10,6 +10,26 @@ version bump and an explicit entry here.
 
 ## [Unreleased]
 
+## [0.5.16] — 2027-01-02
+
+### Added
+
+- **`AUTORUN_CONFIG` now covers web-server per-directory
+  config**: `.htaccess` (Apache), `.user.ini` (PHP CGI/FPM)
+  and `web.config` (IIS) are read automatically by the server
+  on the next request once extracted into a site directory.
+  They can map files to a CGI/PHP handler or handlers/modules,
+  or use `auto_prepend_file` to run code from the archive
+  before every request; whether they take effect depends on
+  the server's AllowOverride/feature-delegation settings. Only
+  those three exact auto-read names count: `.htpasswd` (a
+  plain credential store), `.htaccess.bak`/`web.config.bak`
+  backups and `nginx.conf` (never auto-loaded from a site
+  directory) are not flagged. Same contract as the rest of
+  `AUTORUN_CONFIG`: warn by default (a site backup is
+  legitimate), `strict`/`agent`/`release` escalate to high
+  and block, in `extract` too. Demo page mirrors the check.
+
 ## [0.5.15] — 2027-01-02
 
 ### Added

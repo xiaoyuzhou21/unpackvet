@@ -1111,6 +1111,12 @@ fn autorun_config_warns_and_escalates() {
         "home/user/.mozilla/native-messaging-hosts/com.example.host.json",
         "Library/Application Support/Mozilla/NativeMessagingHosts/host.json",
         ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts/host.json",
+        ".htaccess",
+        "public_html/.htaccess",
+        ".user.ini",
+        "site/sub/.user.ini",
+        "web.config",
+        "site/Web.Config",
     ];
     for name in flagged {
         let bytes = build_zip(&[z(name, b"x")]);
@@ -1191,6 +1197,11 @@ fn autorun_config_warns_and_escalates() {
         "extension/manifest.json",
         "NativeMessagingHosts/README.txt",
         "native-messaging-hosts/host.json.bak",
+        ".htpasswd",
+        ".htaccess.bak",
+        "docs/htaccess.txt",
+        "web.config.bak",
+        "nginx.conf",
         "src/main.rs",
     ];
     for name in clean {

@@ -37,7 +37,7 @@ CI 任务可以用 `--json` 运行，并根据退出码决定是否允许进入�
 
 把 ZIP / TAR / tar.gz / tar.bz2 压缩包拖进窗口，解压前先体检：路径穿越、链接逃逸、解压炸弹、双扩展名伪装、老式编码文件名乱码。App 只读、永不解压落盘、不改原文件（受控解压仅 CLI：`unpackvet extract --policy strict`）。
 
-**[⬇️ 下载桌面 App（v0.5.15，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.15)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
+**[⬇️ 下载桌面 App（v0.5.16，与命令行版同一 Release）](https://github.com/xiaoyuzhou21/unpackvet/releases/tag/v0.5.16)**：macOS `.dmg` / Windows `setup.exe` / Linux `.deb`（另有免安装 AppImage），双击安装即可，不用解压 tar.gz。未签名（没买证书）：macOS 首次右键点 App → 打开；Windows 点「更多信息 → 仍要运行」。Intel Mac 暂未覆盖。说明见 [app/README.md](app/README.md)。
 
 ## 安装（一键 / 让 AI 装 / 手动）
 
@@ -91,6 +91,19 @@ unpackvet 覆盖压缩包工作流的两个切片：**解压前检查**（`check
 
 ## 状态
 
+v0.5.16——**Web 服务器目录级配置并入 `AUTORUN_CONFIG`**
+（warn 级自动执行检查新增：`.htaccess`（Apache）、
+`.user.ini`（PHP CGI/FPM）、`web.config`（IIS）。解压进
+站点目录后服务器下一次请求就自动读取，可把文件映射到
+CGI/PHP 处理器或 handlers/modules，或用
+`auto_prepend_file` 让每个请求先执行包里带来的代码；
+实际生效取决于服务器的 AllowOverride/功能委派设置。
+只认这三个会被服务器自动读取的精确名字：`.htpasswd`
+（纯凭据存储）、`.htaccess.bak`/`web.config.bak` 备份、
+`nginx.conf`（不会从站点目录自动加载）不报。口径与
+`AUTORUN_CONFIG` 其余项一致：默认警告（站点备份是正当
+用途），`strict`/`agent`/`release` 策略升为 high 阻断，
+`extract` 同口径。演示页同步。）
 v0.5.15——**浏览器 native messaging host 清单并入
 `AUTORUN_CONFIG`**（warn 级自动执行检查新增：
 `NativeMessagingHosts/`（Chrome/Chromium/Brave/Edge）与
@@ -398,7 +411,7 @@ unpackvet extract release.tar.gz --to ./out --policy strict --json
 ### GitHub Action
 
 ```yaml
-- uses: xiaoyuzhou21/unpackvet@v0.5.15
+- uses: xiaoyuzhou21/unpackvet@v0.5.16
   with:
     path: dist/release.tar.gz
     policy: strict-ci
@@ -453,7 +466,7 @@ unpackvet check examples/evil.zip --json
 ```json
 {
   "tool": "unpackvet",
-  "version": "0.5.15",
+  "version": "0.5.16",
   "file": "examples/evil.zip",
   "format": "zip",
   "entries": 5,
@@ -560,7 +573,7 @@ finding 编号、严重级、JSON 报告与退出码是公开的版本化规范�
 | `NORMALIZATION_COLLISION`  | high   | 两个条目是同一名字的不同 Unicode 写法（NFC 与 NFD，如 `café.txt` 的 U+00E9 与 e+U+0301），在规范化不敏感的文件系统（macOS APFS/HFS+）上会冲突；`extract` 拒绝解压（`--policy linux` 除外）。正规分解表为 Unicode 15.0，兼容形式（ﬁ 等）不折叠。 |
 | `WINDOWS_NAME_COLLISION`   | high   | 两个条目在 Windows 上剥掉每段结尾的点/空格后是同一路径（`a.txt` 与 `a.txt.`、`dir./x.txt` 与 `dir/x.txt`），解压会互相覆盖；`extract` 拒绝解压（`--policy linux` 除外）。单个尾点/空格只报 `WINDOWS_RESERVED` warn。 |
 | `VCS_METADATA`             | warn   | 条目路径含版本控制元数据段（`.git`/`.hg`/`.svn`，含 `.GIT/`、`.git./` 变体）：解压进已有仓库可能埋入可执行 hooks 或改写仓库配置（如 `.git/config` 的 `core.fsmonitor`），之后跑 git/hg 命令可能执行包里代码。默认警告（整仓备份恢复是正当用途），`strict`/`agent`/`release` 策略升 high 阻断；`.gitignore`/`.gitmodules`/`.github/` 不报。 |
-| `AUTORUN_CONFIG`          | warn   | 条目是自动执行配置，解压到对应位置后无需手动运行就自己执行：`.vscode/tasks.json`（打开文件夹自动跑的任务）、`.devcontainer/` 生命周期命令、`.config/autostart/*.desktop`、`LaunchAgents`/`LaunchDaemons` plist、`systemd/user/` 单元、Windows 启动文件夹、`cron.d` 类定时任务、shell 启动文件（`.bashrc`/`.zshrc` 等）、fish 启动配置、`.envrc`、PowerShell `*_profile.ps1`、Python 启动钩子（`sitecustomize.py`/`usercustomize.py`，以及 `site-packages`/`dist-packages` 里的 `*.pth`——其中 `import` 开头的行会在解释器启动时执行；别处的 `.pth` 不生效、不报）、编辑器启动配置（`.vimrc`/`_vimrc`、`nvim/init.lua`/`init.vim`、`.emacs`/`.emacs.d/init.el`、`.atom/init.js`、`.vim/plugin/` 与 `nvim/plugin/` 里的插件脚本；裸 `vimrc`、插件仓库根目录 `plugin/*.vim`、`.config/nvim/lua/*` 不报）、会话/终端启动配置（图形登录或 `startx` 执行的 `.xprofile`/`.xsession`/`.xinitrc`、`.tmux.conf` 与 `tmux/tmux.conf` 的 `run-shell`、`.screenrc` 的 `exec`；裸 `tmux.conf`/`screenrc`、`.Xresources`/`.Xdefaults` 不报）、调试器/REPL 启动配置（`.gdbinit`/`.config/gdb/gdbinit`/`.lldbinit` 打开调试器就执行，`.irbrc`/`.pryrc`、`.Rprofile`、`.julia/config/startup.jl`、`.octaverc`、`MATLAB/startup.m`、`.ipython/profile_*/startup/*.py` 与 `ipython_config.py` 在解释器/REPL 启动时执行；裸 `gdbinit`/`startup.jl`、没有 `profile_*` 层的 `.ipython/startup` 不报）、窗口管理器/桌面会话启动配置（sway/i3 `config` 与 `hypr/hyprland.conf` 登录时 `exec`/`exec-once` 执行命令；`bspwm/bspwmrc`、`awesome/rc.lua`、`qtile/config.py`、`xmonad/xmonad.hs`、`openbox/autostart`、`.fluxbox/startup`、`herbstluftwm/autostart` 是登录时自动执行的启动脚本，`.xsessionrc` 图形登录时被 source 执行；裸 `config`、`i3status/config`、`hypr/hyprpaper.conf`、`openbox/rc.xml`、`.fluxbox/init` 不报）、数据库客户端/Jupyter 启动配置（`.psqlrc` 的 `\!`、`.sqliterc`/`.duckdbrc` 的 `.shell`、`.mongorc.js`/`.mongoshrc.js` 的 JS 在客户端启动时执行，`.jupyter/jupyter_*_config.py` 是 Jupyter 服务启动时执行的 Python；裸 `jupyter_server_config.py`、`jupyter_*_config.json`、`.pgpass` 不报）、浏览器 native messaging host 清单（`NativeMessagingHosts/`/`native-messaging-hosts/` 里的 `.json`，清单 `path` 指定扩展连接时浏览器自动启动的本机程序；别处扩展自己的 `manifest.json` 不报）。默认警告（dotfiles/家目录备份是正当用途），`strict`/`agent`/`release` 策略升 high 阻断；`.vscode/settings.json`/`launch.json`、`.github/workflows/*`、`Makefile`/`package.json` 不报。 |
+| `AUTORUN_CONFIG`          | warn   | 条目是自动执行配置，解压到对应位置后无需手动运行就自己执行：`.vscode/tasks.json`（打开文件夹自动跑的任务）、`.devcontainer/` 生命周期命令、`.config/autostart/*.desktop`、`LaunchAgents`/`LaunchDaemons` plist、`systemd/user/` 单元、Windows 启动文件夹、`cron.d` 类定时任务、shell 启动文件（`.bashrc`/`.zshrc` 等）、fish 启动配置、`.envrc`、PowerShell `*_profile.ps1`、Python 启动钩子（`sitecustomize.py`/`usercustomize.py`，以及 `site-packages`/`dist-packages` 里的 `*.pth`——其中 `import` 开头的行会在解释器启动时执行；别处的 `.pth` 不生效、不报）、编辑器启动配置（`.vimrc`/`_vimrc`、`nvim/init.lua`/`init.vim`、`.emacs`/`.emacs.d/init.el`、`.atom/init.js`、`.vim/plugin/` 与 `nvim/plugin/` 里的插件脚本；裸 `vimrc`、插件仓库根目录 `plugin/*.vim`、`.config/nvim/lua/*` 不报）、会话/终端启动配置（图形登录或 `startx` 执行的 `.xprofile`/`.xsession`/`.xinitrc`、`.tmux.conf` 与 `tmux/tmux.conf` 的 `run-shell`、`.screenrc` 的 `exec`；裸 `tmux.conf`/`screenrc`、`.Xresources`/`.Xdefaults` 不报）、调试器/REPL 启动配置（`.gdbinit`/`.config/gdb/gdbinit`/`.lldbinit` 打开调试器就执行，`.irbrc`/`.pryrc`、`.Rprofile`、`.julia/config/startup.jl`、`.octaverc`、`MATLAB/startup.m`、`.ipython/profile_*/startup/*.py` 与 `ipython_config.py` 在解释器/REPL 启动时执行；裸 `gdbinit`/`startup.jl`、没有 `profile_*` 层的 `.ipython/startup` 不报）、窗口管理器/桌面会话启动配置（sway/i3 `config` 与 `hypr/hyprland.conf` 登录时 `exec`/`exec-once` 执行命令；`bspwm/bspwmrc`、`awesome/rc.lua`、`qtile/config.py`、`xmonad/xmonad.hs`、`openbox/autostart`、`.fluxbox/startup`、`herbstluftwm/autostart` 是登录时自动执行的启动脚本，`.xsessionrc` 图形登录时被 source 执行；裸 `config`、`i3status/config`、`hypr/hyprpaper.conf`、`openbox/rc.xml`、`.fluxbox/init` 不报）、数据库客户端/Jupyter 启动配置（`.psqlrc` 的 `\!`、`.sqliterc`/`.duckdbrc` 的 `.shell`、`.mongorc.js`/`.mongoshrc.js` 的 JS 在客户端启动时执行，`.jupyter/jupyter_*_config.py` 是 Jupyter 服务启动时执行的 Python；裸 `jupyter_server_config.py`、`jupyter_*_config.json`、`.pgpass` 不报）、浏览器 native messaging host 清单（`NativeMessagingHosts/`/`native-messaging-hosts/` 里的 `.json`，清单 `path` 指定扩展连接时浏览器自动启动的本机程序；别处扩展自己的 `manifest.json` 不报）、Web 服务器目录级配置（`.htaccess`/`.user.ini`/`web.config`，落进站点目录后 Apache/PHP/IIS 下一次请求自动读取，可映射 CGI/PHP 处理器或 handlers/modules、或用 `auto_prepend_file` 执行包里代码，生效取决于 AllowOverride/功能委派；`.htpasswd`、`.htaccess.bak`/`web.config.bak`、`nginx.conf` 不报）。默认警告（dotfiles/家目录备份是正当用途），`strict`/`agent`/`release` 策略升 high 阻断；`.vscode/settings.json`/`launch.json`、`.github/workflows/*`、`Makefile`/`package.json` 不报。 |
 | `CREDENTIAL_PLANT`        | warn   | 条目是 SSH 访问植入文件：`authorized_keys`/`authorized_keys2`（落进 `~/.ssh` 就允许持有对应私钥的人登录）、`.ssh/config`（`ProxyCommand` 每次 ssh 时执行命令）、`.ssh/rc`（SSH 登录时执行）、`.ssh/environment`、`.ssh/known_hosts`（可让本机信任冒充的服务器）。默认警告（家目录备份是正当用途），`strict`/`agent`/`release` 策略升 high 阻断；私钥/公钥文件本身（`id_ed25519`、`id_rsa.pub`）不报。 |
 | `AGENT_CONFIG_PLANT`      | warn   | 条目是 AI Agent 工具配置，可定义工具会启动的命令：`.mcp.json`（项目级 MCP server 定义）、`.claude/settings.json`/`settings.local.json`（hooks + permissions 放行规则）、`.cursor/mcp.json`、`.vscode/mcp.json`、`.codex/config.toml`（`mcp_servers`）、`.gemini/settings.json`（`mcpServers`/hooks）。解压进项目/家目录后，包里带来的命令可能在你用 Agent 打开项目时运行（有些工具启动 MCP 前会先问你批准）。默认警告（项目/dotfiles 备份是正当用途），`strict`/`agent`/`release` 策略升 high 阻断；纯指令文本（`CLAUDE.md`/`AGENTS.md`/`.cursor/rules/*`）不报。 |
 | `TOOL_CONFIG_PLANT`       | warn   | 条目是开发者工具配置，可定义工具之后会执行的命令或改道依赖/凭据来源：`.gitconfig`/`.config/git/config`（`core.fsmonitor`/`core.pager`/`core.sshCommand`/`credential.helper`/`!` 别名）、`.aws/config`（`credential_process`）、`.docker/config.json`（`credsStore`/`credHelpers`）、`.kube/config`（exec 凭据插件）、`.cargo/config.toml`（`build.rustc-wrapper`/credential-provider/来源替换）、`.yarnrc.yml`/`.yarnrc`（`yarnPath`）、`.npmrc`（`script-shell`/registry 改道）、`.gradle/init.gradle(.kts)`（每次跑 Gradle 都执行）、`.terraformrc`（`credentials_helper`）、`.gnupg/gpg-agent.conf`（`pinentry-program`）。解压进家目录/项目后，下一次跑对应工具可能执行包里带来的命令。默认警告（dotfiles/项目备份是正当用途），`strict`/`agent`/`release` 策略升 high 阻断；纯凭据存储（`.aws/credentials`/`.git-credentials`/`.netrc`）不报。 |
